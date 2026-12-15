@@ -4,6 +4,11 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.system.Os;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.util.Locale;
+
 /**
  * The engine's switches, set from the app's settings before a generation. Shared by the chat (ChatActivity) and
  * connected apps (ConnectServer), which can run in a process where the chat screen was never opened.
@@ -11,18 +16,154 @@ import android.system.Os;
 final class EngineSetup {
     private EngineSetup() {}
 
+    static final String EFFORT_OFF = "off";
+    static final String EFFORT_LOW = "low";
+    static final String EFFORT_HIGH = "high";
+    static final String EFFORT_XHIGH = "xhigh";
+
+    static final String PREF_DEFAULT_EFFORT = "default_reasoning_effort";
+    static final String PREF_DRY_ENABLED = "dry_enabled";
+    static final String PREF_DRY_MULT = "dry_multiplier";
+    static final String PREF_DRY_ALLOWED = "dry_allowed_length";
+
+    // Section 5: Performance & Heat settings
+    static final String PREF_SHOW_SPEED = "show_speed_details";
+    static final String PREF_DRAFTER = "drafter";                // "builtin" | "none" (extensible to "file:<name>")
+    static final String PREF_EXPERT_BITS = "expert_bits";        // 4 (default) or 2
+    static final String PREF_PROMPT_DEVICE = "prompt_device";    // "auto" | "gpu" | "npu"
+    static final String PREF_EXPERT_MIGRATED = "perf_split_migrated_v1";
+    static final String PREF_CACHE_MB = "expert_cache_mb";       // 0 = auto, else 256..4608
+    static final String PREF_PIN_ENABLED = "expert_pin_enabled"; // default false
+    static final String PREF_PIN_PCT = "expert_pin_pct";         // 0..80, default 50
+    static final String PREF_PACE_MODE = "pace_mode";            // "auto" | "off" | "fixed"
+    static final String PREF_PACE_FIXED_TPS = "pace_fixed_tps";  // 4..15, default 8
+
+    static final String DRAFTER_BUILTIN = "builtin";
+    static final String DRAFTER_NONE = "none";
+
+    static final String PROMPT_AUTO = "auto";
+    static final String PROMPT_GPU = "gpu";
+    static final String PROMPT_NPU = "npu";
+
+    static final int MIN_CACHE_MB = 256;
+    static final int MAX_CACHE_MB = 4608;
+    static final int MAX_CACHE_12GB_NPU_MB = 3584;
+    static final int DEFAULT_PIN_PCT = 50;
+    static final int MAX_PIN_PCT = 80;
+
+    static final double DEFAULT_DRY_MULT = 0.70;
+    static final double DRY_BASE = 1.75;
+    static final int DEFAULT_DRY_ALLOWED = 8;
+    static final int DRY_LAST_N = 1024;
+    static final double MIN_DRY_MULT = 0.0, MAX_DRY_MULT = 2.0;
+    static final int MIN_DRY_ALLOWED = 2, MAX_DRY_ALLOWED = 64;
+
+    private static final String FALLBACK_MODEL_FOLDER = "Qwen4-35B-A3B-Heretic-NVFP4";
+    private static volatile String cachedModelFolder;
+
     /** The chat screen's preferences (Activity.getPreferences uses the activity's class name). */
     static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("ChatActivity", Context.MODE_PRIVATE);
     }
 
-    static boolean fastModeOn(Context c) {
+    /**
+     * One-time migration from legacy single fast_mode_q2 switch (Section 5d):
+     * New installs default to 4-bit experts and Auto prompt reading. Existing installs that explicitly
+     * saved fast_mode_q2 keep their choice on migration.
+     */
+    private static void ensurePerfMigrated(Context c) {
         SharedPreferences p = prefs(c);
-        if (!p.getBoolean("fast_default_1212", false)) {
-            p.edit().putBoolean("fast_mode_q2", true).putBoolean("fast_default_1212", true).apply();
-            return true;
+        if (p.getBoolean(PREF_EXPERT_MIGRATED, false)) return;
+        SharedPreferences.Editor ed = p.edit().putBoolean(PREF_EXPERT_MIGRATED, true);
+        if (!p.contains(PREF_EXPERT_BITS)) {
+            if (p.contains("fast_mode_q2") && p.getBoolean("fast_mode_q2", false)) {
+                ed.putInt(PREF_EXPERT_BITS, 2);
+                if (!p.contains(PREF_PROMPT_DEVICE)) ed.putString(PREF_PROMPT_DEVICE, PROMPT_AUTO);
+            } else {
+                ed.putInt(PREF_EXPERT_BITS, 4);
+                if (!p.contains(PREF_PROMPT_DEVICE)) ed.putString(PREF_PROMPT_DEVICE, PROMPT_AUTO);
+            }
         }
-        return p.getBoolean("fast_mode_q2", true);
+        ed.apply();
+    }
+
+    /** Legacy helper kept for compatibility: true when 2-bit experts are selected. */
+    static boolean fastModeOn(Context c) {
+        return expertBits(c) == 2;
+    }
+
+    // ---------- 5b: Speed & cache readout ----------
+
+    static boolean showSpeedDetails(Context c) {
+        return prefs(c).getBoolean(PREF_SHOW_SPEED, false);
+    }
+
+    // ---------- 5c: Drafting (two tokens per pass) ----------
+
+    static String drafter(Context c) {
+        String d = prefs(c).getString(PREF_DRAFTER, DRAFTER_BUILTIN);
+        if (DRAFTER_NONE.equals(d) || DRAFTER_BUILTIN.equals(d)) return d;
+        return DRAFTER_BUILTIN;
+    }
+
+    static boolean draftingOn(Context c) {
+        return !DRAFTER_NONE.equals(drafter(c));
+    }
+
+    static boolean draftHeadPresent(Context c) {
+        File dir = modelDir(c);
+        return dir != null && DraftHeadBuilder.present(dir);
+    }
+
+    // ---------- 5d: Expert precision & Prompt reading device ----------
+
+    static int expertBits(Context c) {
+        ensurePerfMigrated(c);
+        int b = prefs(c).getInt(PREF_EXPERT_BITS, 4);
+        return b == 2 ? 2 : 4;
+    }
+
+    static String promptDevice(Context c) {
+        ensurePerfMigrated(c);
+        String d = prefs(c).getString(PREF_PROMPT_DEVICE, PROMPT_AUTO);
+        if (PROMPT_GPU.equals(d) || PROMPT_NPU.equals(d) || PROMPT_AUTO.equals(d)) return d;
+        return PROMPT_AUTO;
+    }
+
+    /** True when the NPU skeleton library (libhmx_prefill_skel.so) is packaged with the app. */
+    static boolean npuSupported(Context c) {
+        try {
+            String dir = c.getApplicationInfo().nativeLibraryDir;
+            return dir != null && new File(dir, "libhmx_prefill_skel.so").isFile();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Effective NPU prefill choice:
+     *  - "gpu"  -> false
+     *  - "npu"  -> npuSupported(c)
+     *  - "auto" -> npuSupported(c) && expertBits == 2 (per plan 5d: Auto uses GPU for 4-bit until 4-bit+NPU is validated)
+     */
+    static boolean effectiveNpuPrefill(Context c) {
+        if (!npuSupported(c)) return false;
+        String dev = promptDevice(c);
+        if (PROMPT_GPU.equals(dev)) return false;
+        if (PROMPT_NPU.equals(dev)) return true;
+        return expertBits(c) == 2;
+    }
+
+    /** Clears GPU self-check so it re-runs after changing expert precision or prompt-reading device (5d). */
+    static void invalidateGpuCheck(Context c) {
+        long installed = 0;
+        try {
+            installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
+        } catch (Exception ignored) {}
+        prefs(c).edit()
+                .remove("gpu_check@" + installed)
+                .remove("gpu_check_override")
+                .apply();
     }
 
     /** True when this install passed the chat's GPU check (or the user chose Try anyway in the chat). */
@@ -30,43 +171,166 @@ final class EngineSetup {
         long installed = 0;
         try {
             installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
-        } catch (Exception ignored) {
-            // Same fallback as the chat's own key.
-        }
+        } catch (Exception ignored) {}
         SharedPreferences p = prefs(c);
         return "ok".equals(p.getString("gpu_check@" + installed, null)) || p.getBoolean("gpu_check_override", false);
     }
 
+    // ---------- 5e: Expert cache slider & pinning ----------
+
+    static int cacheMbPref(Context c) {
+        int v = prefs(c).getInt(PREF_CACHE_MB, 0);
+        return v <= 0 ? 0 : Math.max(MIN_CACHE_MB, Math.min(MAX_CACHE_MB, v));
+    }
+
+    static boolean pinEnabled(Context c) {
+        return prefs(c).getBoolean(PREF_PIN_ENABLED, false);
+    }
+
+    static int pinPct(Context c) {
+        return clampPinPct(prefs(c).getInt(PREF_PIN_PCT, DEFAULT_PIN_PCT));
+    }
+
+    static int clampPinPct(int pct) {
+        return Math.max(0, Math.min(MAX_PIN_PCT, pct));
+    }
+
+    /** Reads MemTotal and MemAvailable (in MiB) from /proc/meminfo; returns [totalMb, availMb]. */
+    static long[] readMemInfoMb() {
+        long total = 0, avail = 0;
+        try (BufferedReader br = new BufferedReader(new FileReader("/proc/meminfo"))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("MemTotal:")) total = parseMemInfoKb(line) / 1024L;
+                else if (line.startsWith("MemAvailable:")) avail = parseMemInfoKb(line) / 1024L;
+                if (total > 0 && avail > 0) break;
+            }
+        } catch (Exception ignored) {}
+        return new long[]{total, avail};
+    }
+
+    private static long parseMemInfoKb(String line) {
+        String[] parts = line.trim().split("\\s+");
+        if (parts.length < 2) return 0;
+        try { return Long.parseLong(parts[1]); } catch (NumberFormatException e) { return 0; }
+    }
+
+    /**
+     * Pure-Java safe slider upper bound for Section 5e:
+     * MemAvailable - 1.5 GB margin - drafterMb - npuMb (900 MB when NPU prefill is on),
+     * capped at 3584 MB on 12 GB phones with NPU and never above engine's 4608 MB clamp.
+     */
+    static int safeMaxCacheMb(long memAvailMb, long memTotalMb, int drafterMb, boolean npuOn) {
+        long marginMb = 1536L + Math.max(0, drafterMb) + (npuOn ? 900L : 0L);
+        int cap = MAX_CACHE_MB;
+        if (npuOn && memTotalMb > 0 && memTotalMb < 13500L) {
+            cap = Math.min(cap, MAX_CACHE_12GB_NPU_MB);
+        }
+        if (memAvailMb <= 0) return Math.min(cap, 2048);
+        long allowed = memAvailMb - marginMb;
+        if (allowed <= MIN_CACHE_MB) return MIN_CACHE_MB;
+        return (int) Math.min(cap, allowed);
+    }
+
+    /** Pure-Java mirror of vk_engine.zig pickSafeCacheMb so Settings displays the current Auto cache size. */
+    static int autoCacheMb(long memAvailMb, long memTotalMb, boolean q4Mode, boolean npuOn) {
+        if (memAvailMb <= 0) return 1280;
+        boolean is8gb = memTotalMb > 0 && memTotalMb < 9500L;
+        int cap;
+        if (is8gb) cap = q4Mode ? 1280 : 512;
+        else if (memTotalMb >= 13500L) cap = MAX_CACHE_MB;
+        else if (npuOn) cap = MAX_CACHE_12GB_NPU_MB;
+        else cap = q4Mode ? MAX_CACHE_MB : 2560;
+        long reserve = (is8gb ? (q4Mode ? 1600L : 2500L) : (q4Mode ? 1200L : 2500L)) + (npuOn ? 900L : 0L);
+        int floor = is8gb ? 384 : 512;
+        if (memAvailMb <= reserve + floor) return floor;
+        return (int) Math.min(cap, memAvailMb - reserve);
+    }
+
+    // ---------- 5a: Pace cap ----------
+
+    static String paceMode(Context c) {
+        return Pace.normalizeMode(prefs(c).getString(PREF_PACE_MODE, Pace.DEFAULT_MODE));
+    }
+
+    static int paceFixedTps(Context c) {
+        return Pace.clampFixedTps(prefs(c).getInt(PREF_PACE_FIXED_TPS, Pace.DEFAULT_FIXED_TPS));
+    }
+
+    // ---------- Model folder, Thinking & DRY ----------
+
+    static String modelFolder(Context c) {
+        String f = cachedModelFolder;
+        if (f != null) return f;
+        try {
+            f = ModelDownloader.loadManifest(c).folder;
+        } catch (Exception ignored) {
+            f = FALLBACK_MODEL_FOLDER;
+        }
+        cachedModelFolder = f;
+        return f;
+    }
+
+    static File modelDir(Context c) {
+        File ext = c.getExternalFilesDir(null);
+        return ext == null ? null : new File(ext, modelFolder(c));
+    }
+
     static String modelPath(Context c) {
-        java.io.File dir = c.getExternalFilesDir(null);
-        return dir == null ? null : dir.getAbsolutePath() + "/model";
+        File dir = modelDir(c);
+        return dir == null ? null : dir.getAbsolutePath();
+    }
+
+    static boolean isValidEffort(String effort) {
+        return EFFORT_OFF.equals(effort) || EFFORT_LOW.equals(effort)
+                || EFFORT_HIGH.equals(effort) || EFFORT_XHIGH.equals(effort);
+    }
+
+    static String normalizeEffort(String effort) {
+        if (effort == null) return EFFORT_OFF;
+        String e = effort.trim().toLowerCase(Locale.ROOT);
+        return isValidEffort(e) ? e : EFFORT_OFF;
+    }
+
+    static String defaultReasoningEffort(Context c) {
+        return normalizeEffort(prefs(c).getString(PREF_DEFAULT_EFFORT, EFFORT_OFF));
+    }
+
+    static boolean dryEnabled(Context c) {
+        return prefs(c).getBoolean(PREF_DRY_ENABLED, false);
+    }
+
+    static double dryMultiplier(Context c) {
+        return clampDryMultiplier(prefs(c).getFloat(PREF_DRY_MULT, (float) DEFAULT_DRY_MULT));
+    }
+
+    static int dryAllowedLength(Context c) {
+        return clampDryAllowedLength(prefs(c).getInt(PREF_DRY_ALLOWED, DEFAULT_DRY_ALLOWED));
+    }
+
+    static double clampDryMultiplier(double v) {
+        if (!Double.isFinite(v)) return DEFAULT_DRY_MULT;
+        return Math.max(MIN_DRY_MULT, Math.min(MAX_DRY_MULT, v));
+    }
+
+    static int clampDryAllowedLength(int v) {
+        return Math.max(MIN_DRY_ALLOWED, Math.min(MAX_DRY_ALLOWED, v));
     }
 
     /** Free storage the packed experts file needs before it is built: its 10.4 GB and room left for the phone. */
     static final long PACK_FREE_BYTES = 12L * 1024 * 1024 * 1024;
 
-    /**
-     * Whether Fast Mode uses packed experts (the engine's experts_q2.bin, 10.4 GB next to the model). On unless
-     * Settings says otherwise (petrus, 13 Dec 2026): when the file is already there, or when the phone has room to
-     * build it. A phone without the room keeps reading the model files, and is asked again on the next start.
-     */
     static boolean packOn(Context c) {
         SharedPreferences p = prefs(c);
         if (p.contains("q2_pack")) return p.getBoolean("q2_pack", false);
         String dir = modelPath(c);
         if (dir == null) return false;
-        if (new java.io.File(dir, "experts_q2.bin").exists()) return true;
-        return new java.io.File(dir).getUsableSpace() >= PACK_FREE_BYTES;
+        if (new File(dir, "experts_q2.bin").exists()) return true;
+        return new File(dir).getUsableSpace() >= PACK_FREE_BYTES;
     }
 
-    /**
-     * The engine's session holds MAX_CTX tokens, prompt and reply together, and writes replies of up to MAX_REPLY
-     * (engine branch local/vk-moe-mb: TF_VK_MAX_CTX takes 256..4096, the reply cap is 2048). On the S26 Ultra the
-     * bench's peak PSS was 5,415,595 KB with a 4096-token session against 5,488,030 KB with 2048 (13 Dec 2026, logs
-     * read). Speed with the larger session is not measured yet. An engine older than that refuses replies over 1024.
-     */
     static final int MAX_CTX = 4096, MAX_REPLY = 2048;
-    /** The longest prompt the app sends, whatever the session has room for: a longer one only makes the wait longer. */
+    /** Default prompt cap when web tools aren't configured for larger page excerpts. */
     private static final int PROMPT_CAP = 1792;
 
     /** Prompt tokens that fit next to a reply of this length; 64 are kept spare for the chat template. */
@@ -74,39 +338,90 @@ final class EngineSetup {
         return Math.min(PROMPT_CAP, MAX_CTX - replyTokens) - 64;
     }
 
-    static void apply(Context c, boolean fastMode, int maxTokens) {
-        boolean npu = fastMode;
+    /**
+     * Prompt token budget taking into account a user-configured web fetch char limit.
+     * When webMaxChars > 4000, opens the prompt cap up to the engine's actual available context
+     * (MAX_CTX - max(256, replyTokens) - 64) so larger fetched pages fit instead of being truncated.
+     */
+    static int promptBudget(int replyTokens, int webMaxChars) {
+        int base = promptBudget(replyTokens);
+        if (webMaxChars <= 4000) return base;
+        int neededCap = Math.min(MAX_CTX - 256, Math.max(PROMPT_CAP, (webMaxChars / 3) + 768));
+        return Math.min(neededCap, MAX_CTX - replyTokens) - 64;
+    }
+
+    static void apply(Context c, boolean twoBitExperts, int maxTokens) {
+        apply(c, twoBitExperts, maxTokens, defaultReasoningEffort(c), null, null);
+    }
+
+    static void apply(Context c, boolean twoBitExperts, int maxTokens, String reasoningEffort,
+                      Double dryMultiplierOverride, Integer dryAllowedOverride) {
+        boolean npu = effectiveNpuPrefill(c);
+        boolean draft = draftingOn(c);
         try {
             Os.setenv("TF_VK_MAX_CTX", String.valueOf(MAX_CTX), true);
             Os.setenv("TF_VK_CHAT_MAX_TOKENS", String.valueOf(maxTokens), true);
-            Os.setenv("TF_VK_EXP_Q2", fastMode ? "1" : "0", true);
+            Os.setenv("TF_VK_EXP_Q2", twoBitExperts ? "1" : "0", true);
             Os.setenv("TF_VK_HMX_PREFILL", npu ? "1" : "0", true);
-            // 512-token chunks (the engine's cap). S26 Ultra bench, engine 9e9809a24, 551-token prompt, three
-            // alternating pairs on 13 Dec 2026: 61.74, 63.22, 63.52 tok/s against 54.74, 59.15, 57.95 with 256-token
-            // chunks, the same tokens, the same peak memory (5.24 to 5.33 GB); writing after it 13.71 against 11.27
-            // (128 tokens, one pair). Those runs had packed experts on. The Fold8 was only measured at 256 (28.9
-            // tok/s against 21.1 at 128, 12 Dec 2026).
-            // 1024-token chunks (the engine's cap since 0473022a4), and from engine 64e7633a9 the NPU and the GPU work
-            // on neighbouring 128-token stripes at the same time (on in the engine by default). S26 Ultra bench,
-            // 551-token prompt, three alternating pairs on 13 Dec 2026: 100.86, 99.42, 99.67 tok/s against 77.66,
-            // 78.68, 76.24 with 512-token chunks on c9848cccc, the same 32 answer tokens; peak memory 5.69 to 5.81 GB
-            // against 5.54 to 5.72 GB. Not measured on the Fold8.
             Os.setenv("TF_VK_PREFILL_CHUNK", npu ? "1024" : "0", true);
-            Os.setenv("TF_VK_PREFILL_MOE_MB", fastMode ? "1" : "0", true);
-            // The other batched prompt kernels (attention, GDN, HC) with the ping-pong overlap, Fast mode only. With
-            // them and the NPU the S26 Ultra's bench read the 551-token prompt at 56.26 and 59.19 tok/s, the same 32
-            // answer tokens as before (engine 9e9809a24, 13 Dec 2026; that bench also had packed experts on).
-            Os.setenv("TF_VK_PREFILL_MB", fastMode ? "1" : "0", true);
-            // Packed experts: the engine writes experts_q2.bin, 10.4 GB, into the model folder on first use, and
-            // reads the model files as before when it cannot.
-            if (fastMode && packOn(c)) Os.setenv("TF_VK_Q2_PACK", "1", true);
+            Os.setenv("TF_VK_PREFILL_MOE_MB", (twoBitExperts || npu) ? "1" : "0", true);
+            Os.setenv("TF_VK_PREFILL_MB", (twoBitExperts || npu) ? "1" : "0", true);
+            Os.setenv("TF_VK_MTP", draft ? "1" : "0", true);
+
+            if (twoBitExperts && packOn(c)) Os.setenv("TF_VK_Q2_PACK", "1", true);
             else Os.unsetenv("TF_VK_Q2_PACK");
-            // Expert cache size from Settings (0 = the engine picks from free memory). Changing it reloads the engine
-            // on the next turn. From olekslev's PR #1.
-            int cacheMb = prefs(c).getInt("expert_cache_mb", 0);
-            if (cacheMb >= 256) Os.setenv("TF_VK_CACHE_MB", String.valueOf(cacheMb), true);
-            else Os.unsetenv("TF_VK_CACHE_MB");
-            // The NPU looks for its kernel library in the app's own native library folder first.
+
+            int cacheMb = cacheMbPref(c);
+            if (cacheMb >= MIN_CACHE_MB) {
+                long[] mem = readMemInfoMb();
+                int safeCap = safeMaxCacheMb(mem[1], mem[0], 0, npu);
+                int clamped = Math.max(MIN_CACHE_MB, Math.min(cacheMb, safeCap));
+                Os.setenv("TF_VK_CACHE_MB", String.valueOf(clamped), true);
+            } else {
+                Os.unsetenv("TF_VK_CACHE_MB");
+            }
+
+            // 5e: Persistent expert heat file & pinning
+            String mDir = modelPath(c);
+            if (mDir != null) {
+                Os.setenv("TF_VK_HEAT_FILE", new File(mDir, "expert_heat.bin").getAbsolutePath(), true);
+            } else {
+                Os.unsetenv("TF_VK_HEAT_FILE");
+            }
+            if (pinEnabled(c) && pinPct(c) > 0) {
+                Os.setenv("TF_VK_PIN_PCT", String.valueOf(pinPct(c)), true);
+            } else {
+                Os.unsetenv("TF_VK_PIN_PCT");
+            }
+
+            String eff = normalizeEffort(reasoningEffort);
+            Os.setenv("TF_VK_REASONING_EFFORT", eff, true);
+
+            double dryMult;
+            int dryAllowed;
+            if (dryMultiplierOverride != null) {
+                dryMult = clampDryMultiplier(dryMultiplierOverride);
+                dryAllowed = dryAllowedOverride != null ? clampDryAllowedLength(dryAllowedOverride) : DEFAULT_DRY_ALLOWED;
+            } else if (dryEnabled(c)) {
+                dryMult = dryMultiplier(c);
+                dryAllowed = dryAllowedOverride != null ? clampDryAllowedLength(dryAllowedOverride) : dryAllowedLength(c);
+            } else {
+                dryMult = 0.0;
+                dryAllowed = DEFAULT_DRY_ALLOWED;
+            }
+
+            if (dryMult > 0.0) {
+                Os.setenv("TF_VK_DRY_MULT", String.format(Locale.US, "%.4f", dryMult), true);
+                Os.setenv("TF_VK_DRY_BASE", String.format(Locale.US, "%.4f", DRY_BASE), true);
+                Os.setenv("TF_VK_DRY_ALLOWED", String.valueOf(dryAllowed), true);
+                Os.setenv("TF_VK_DRY_LAST_N", String.valueOf(DRY_LAST_N), true);
+            } else {
+                Os.unsetenv("TF_VK_DRY_MULT");
+                Os.unsetenv("TF_VK_DRY_BASE");
+                Os.unsetenv("TF_VK_DRY_ALLOWED");
+                Os.unsetenv("TF_VK_DRY_LAST_N");
+            }
+
             Os.setenv("ADSP_LIBRARY_PATH", c.getApplicationInfo().nativeLibraryDir
                     + ";/vendor/lib/rfsa/dsp/sdk;/vendor/lib/rfsa/adsp", true);
         } catch (Exception ignored) {

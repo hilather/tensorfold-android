@@ -68,6 +68,10 @@ final class ChatStore {
     }
 
     static void save(File dir, String id, JSONArray history, JSONArray bubbles, boolean canvas, String canvasHtml) {
+        save(dir, id, history, bubbles, canvas, canvasHtml, null);
+    }
+
+    static void save(File dir, String id, JSONArray history, JSONArray bubbles, boolean canvas, String canvasHtml, String reasoningEffort) {
         if (!validId(id)) return;
         try {
             File f = new File(chatsDir(dir), id + ".json");
@@ -82,6 +86,7 @@ final class ChatStore {
                     .put("bubbles", bubbles)
                     .put("canvas", canvas);
             if (canvasHtml != null) o.put("canvasHtml", canvasHtml);
+            if (reasoningEffort != null) o.put("reasoningEffort", reasoningEffort);
             writeWhole(f, o.toString());
             setCurrent(dir, id);
         } catch (IOException | JSONException | NumberFormatException e) {

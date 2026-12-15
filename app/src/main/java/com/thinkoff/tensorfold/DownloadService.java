@@ -22,8 +22,8 @@ import java.util.Locale;
  */
 public class DownloadService extends Service {
 
-    static final String ACTION_START = "com.thinkoff.tensorfold.download.START";
-    static final String ACTION_PAUSE = "com.thinkoff.tensorfold.download.PAUSE";
+    static final String ACTION_START = AppInfo.ACTION_DOWNLOAD_START;
+    static final String ACTION_PAUSE = AppInfo.ACTION_DOWNLOAD_PAUSE;
     private static final String CHANNEL = "model_download";
     private static final int NOTIFICATION_ID = 41;
 
@@ -148,7 +148,7 @@ public class DownloadService extends Service {
                 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         Intent open = new Intent(this, ChatActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         b.setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("LocalFrontier model")
+                .setContentTitle(AppInfo.APP_NAME + " model")
                 .setContentText(text)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE));

@@ -16,17 +16,17 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * TensorFold Connect's API: OpenAI-compatible, on 127.0.0.1 only (other apps on this phone, never the network).
- * GET /v1/models and POST /v1/chat/completions (streamed or not). Each request carries the key LocalFrontier gave
- * that app on Allow (ConnectAccessActivity). One generation at a time, shared with the chat: while the model is
- * answering, a request gets 503 "busy".
+ * Cinder Connect API (based on TensorFold Connect): OpenAI-compatible, on 127.0.0.1 only
+ * (or Wi-Fi LAN while Server mode is on). Supports reasoning_effort (returning reasoning_content),
+ * DRY parameters (dry_multiplier, dry_allowed_length), and AGPL §13 source_url in /v1/models.
+ * Web tools and phone tools remain disabled for API callers.
  */
 final class ConnectServer {
     static final int PORT = 8765;
-    static final String MODEL_ID = "qwen4-35b-a3b";
+    static final String MODEL_ID = "qwen4-35b-a3b-heretic";
     /** A caller may ask for replies up to the engine's limit; the prompt is fitted next to it (EngineSetup). */
     static final int DEFAULT_REPLY_TOKENS = 768, MAX_REPLY_TOKENS = EngineSetup.MAX_REPLY;
-    private static final String TAG = "TFConnect";
+    private static final String TAG = "CinderConnect";
 
     private final Context app;
     private ServerSocket socket;
@@ -56,12 +56,12 @@ final class ConnectServer {
             while (!s.isClosed()) {
                 try {
                     Socket client = s.accept();
-                    new Thread(() -> serve(client), "tf-connect-call").start();
+                    new Thread(() -> serve(client), "cinder-connect-call").start();
                 } catch (IOException e) {
                     if (!s.isClosed()) Log.w(TAG, "accept: " + e.getMessage());
                 }
             }
-        }, "tf-connect");
+        }, "cinder-connect");
         acceptor.start();
         Log.i(TAG, "listening on " + (network ? "all local addresses" : "127.0.0.1") + ":" + PORT);
     }
@@ -77,8 +77,6 @@ final class ConnectServer {
         try (Socket c = client) {
             c.setSoTimeout(15000);
             boolean remote = !c.getInetAddress().isLoopbackAddress();
-            // Another device: only while Server mode is on, only from this phone's own Wi-Fi or Ethernet network,
-            // never from mobile data or the internet.
             if (remote && !(onNetwork && ServerMode.on(app) && ConnectHttp.isLocalNetwork(c.getInetAddress())
                     && ServerMode.arrivedOnLocalNetwork(app, c.getLocalAddress()))) {
                 Log.i(TAG, "refused " + c.getInetAddress().getHostAddress() + " on " + c.getLocalAddress().getHostAddress()
@@ -104,10 +102,10 @@ final class ConnectServer {
     /** remoteHost: the calling device's address when the call came over the network (Server mode), else null. */
     private void handle(ConnectHttp.Request req, OutputStream out, String remoteHost) throws IOException {
         if (req.path.equals("/") || req.path.equals("/health")) {
-            out.write(ConnectHttp.response(200, "{\"status\":\"ok\",\"service\":\"TensorFold Connect\"}"));
+            out.write(ConnectHttp.response(200, "{\"status\":\"ok\",\"service\":" + ConnectHttp.quote(AppInfo.APP_NAME + " Connect")
+                    + ",\"source_url\":" + ConnectHttp.quote(AppInfo.SOURCE_URL) + "}"));
             return;
         }
-        // Apps on this phone use their own key; other devices (and anything else) use Server mode's key.
         String pkg;
         if (ServerMode.on(app) && ServerMode.keyMatches(app, req.bearer())) {
             pkg = "server " + (remoteHost == null ? "127.0.0.1" : remoteHost);
@@ -116,15 +114,17 @@ final class ConnectServer {
         }
         if (pkg == null) {
             out.write(ConnectHttp.error(401, "authentication_error", remoteHost != null
-                    ? "Send the key from LocalFrontier > Settings > Server mode as Authorization: Bearer <key>."
-                    : "Ask LocalFrontier for access first (action app.localfrontier.connect.REQUEST_ACCESS) and send the key as Authorization: Bearer <key>."));
+                    ? "Send the key from " + AppInfo.APP_NAME + " > Settings > Server mode as Authorization: Bearer <key>."
+                    : "Ask " + AppInfo.APP_NAME + " for access first (action " + AppInfo.ACTION_CONNECT_REQUEST + ") and send the key as Authorization: Bearer <key>."));
             return;
         }
         long created = System.currentTimeMillis() / 1000;
         if (req.path.equals("/v1/models")) {
             if (!req.method.equals("GET")) { out.write(ConnectHttp.error(405, "invalid_request_error", "Method not allowed.")); return; }
-            out.write(ConnectHttp.response(200, "{\"object\":\"list\",\"data\":[{\"id\":\"" + MODEL_ID
-                    + "\",\"object\":\"model\",\"created\":" + created + ",\"owned_by\":\"localfrontier\"}]}"));
+            out.write(ConnectHttp.response(200, "{\"object\":\"list\",\"source_url\":" + ConnectHttp.quote(AppInfo.SOURCE_URL)
+                    + ",\"license\":\"AGPL-3.0-only\",\"data\":[{\"id\":\"" + MODEL_ID
+                    + "\",\"object\":\"model\",\"created\":" + created + ",\"owned_by\":\"cinder\",\"source_url\":"
+                    + ConnectHttp.quote(AppInfo.SOURCE_URL) + "}]}"));
             return;
         }
         if (req.path.equals("/v1/chat/completions")) {
@@ -132,13 +132,16 @@ final class ConnectServer {
             chat(req, out, pkg, created);
             return;
         }
-        out.write(ConnectHttp.error(404, "invalid_request_error", "Not found. TensorFold Connect has GET /v1/models and POST /v1/chat/completions."));
+        out.write(ConnectHttp.error(404, "invalid_request_error", "Not found. " + AppInfo.APP_NAME + " Connect has GET /v1/models and POST /v1/chat/completions."));
     }
 
     private void chat(ConnectHttp.Request req, OutputStream out, String pkg, long created) throws IOException {
         JSONArray messages = new JSONArray();
         int maxTokens;
         boolean stream;
+        String reasoningEffort = EngineSetup.EFFORT_OFF;
+        double dryMultiplier = 0.0;
+        int dryAllowedLength = EngineSetup.DEFAULT_DRY_ALLOWED;
         try {
             JSONObject body = new JSONObject(req.bodyText());
             JSONArray raw = body.getJSONArray("messages");
@@ -159,7 +162,7 @@ final class ConnectServer {
                         JSONObject p = parts.getJSONObject(k);
                         if ("text".equals(p.optString("type"))) b.append(p.optString("text"));
                         else if ("image_url".equals(p.optString("type")))
-                            throw new IllegalArgumentException("Images are not supported by TensorFold Connect yet.");
+                            throw new IllegalArgumentException("Images are not supported by " + AppInfo.APP_NAME + " Connect yet.");
                     }
                     text = b.toString();
                 } else {
@@ -169,7 +172,23 @@ final class ConnectServer {
             }
             if (messages.length() == 0 || !"user".equals(messages.getJSONObject(messages.length() - 1).getString("role")))
                 throw new IllegalArgumentException("The last message must be from the user.");
-            int asked = body.has("max_completion_tokens") ? body.getInt("max_completion_tokens") : body.optInt("max_tokens", DEFAULT_REPLY_TOKENS);
+
+            if (body.has("reasoning_effort") && !body.isNull("reasoning_effort")) {
+                String eff = body.getString("reasoning_effort").trim().toLowerCase(java.util.Locale.ROOT);
+                if (!EngineSetup.isValidEffort(eff)) {
+                    throw new IllegalArgumentException("reasoning_effort must be one of: off, low, high, xhigh.");
+                }
+                reasoningEffort = eff;
+            }
+            if (body.has("dry_multiplier") && !body.isNull("dry_multiplier")) {
+                dryMultiplier = EngineSetup.clampDryMultiplier(body.getDouble("dry_multiplier"));
+            }
+            if (body.has("dry_allowed_length") && !body.isNull("dry_allowed_length")) {
+                dryAllowedLength = EngineSetup.clampDryAllowedLength(body.getInt("dry_allowed_length"));
+            }
+
+            int defaultTokens = EngineSetup.EFFORT_OFF.equals(reasoningEffort) ? DEFAULT_REPLY_TOKENS : MAX_REPLY_TOKENS;
+            int asked = body.has("max_completion_tokens") ? body.getInt("max_completion_tokens") : body.optInt("max_tokens", defaultTokens);
             maxTokens = Math.max(1, Math.min(asked, MAX_REPLY_TOKENS));
             stream = body.optBoolean("stream", false);
         } catch (Exception e) {
@@ -178,7 +197,7 @@ final class ConnectServer {
         }
         String model = EngineSetup.modelPath(app);
         if (!EngineBridge.ready() || model == null || !new java.io.File(model).isDirectory()) {
-            out.write(ConnectHttp.error(503, "server_error", "The model is not installed in LocalFrontier yet."));
+            out.write(ConnectHttp.error(503, "server_error", "The model is not installed in " + AppInfo.APP_NAME + " yet."));
             return;
         }
         if (ServerMode.tooHot(app)) {
@@ -187,39 +206,70 @@ final class ConnectServer {
         }
         if (!EngineSetup.gpuChecked(app)) {
             out.write(ConnectHttp.error(503, "server_error",
-                    "Open LocalFrontier and ask one question first, so it can check this phone's GPU."));
+                    "Open " + AppInfo.APP_NAME + " and ask one question first, so it can check this phone's GPU."));
             return;
         }
-        JSONArray sent = ChatContext.fit(messages, EngineSetup.promptBudget(maxTokens));
+        JSONArray cleaned = ThinkParser.stripThinkingFromHistory(messages);
+        JSONArray sent = ChatContext.fit(cleaned, EngineSetup.promptBudget(maxTokens));
         String id = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
-        StringBuilder text = new StringBuilder();
+        StringBuilder rawText = new StringBuilder();
+        StringBuilder sentReasoning = new StringBuilder();
+        StringBuilder sentContent = new StringBuilder();
         int[] pieces = {0};
         long[] firstPieceNs = {0};
         AtomicBoolean gone = new AtomicBoolean(false);
         if (stream) out.write(ConnectHttp.STREAM_HEAD);
-        Log.i(TAG, "request from " + pkg + ", " + sent.length() + " messages, max " + maxTokens + " tokens");
+        Log.i(TAG, "request from " + pkg + ", " + sent.length() + " messages, max " + maxTokens
+                + " tokens, effort=" + reasoningEffort + ", dry=" + dryMultiplier);
         final int replyTokens = maxTokens;
-        boolean ran = EngineBridge.tryGenerate(model, sent.toString(),
-                () -> EngineSetup.apply(app, EngineSetup.fastModeOn(app), replyTokens), delta -> {
-            if (gone.get()) return;
-            // The engine calls back with the whole answer so far (the chat screen replaces its text each time), so
-            // only the part after what was already sent is new.
-            String full = new String(delta, StandardCharsets.UTF_8);
-            String piece = full.startsWith(text.toString()) ? full.substring(text.length()) : "";
-            text.setLength(0);
-            text.append(full);
-            if (pieces[0]++ == 0) firstPieceNs[0] = System.nanoTime();
-            if (stream && !piece.isEmpty()) {
-                try {
-                    out.write(ConnectHttp.event(chunk(id, created, piece, null)));
-                    out.flush();
-                } catch (IOException e) {
-                    gone.set(true);   // the caller closed the connection: stop answering
-                    EngineBridge.stop();
-                    return;
+        final String effFinal = reasoningEffort;
+        final double dryMultFinal = dryMultiplier;
+        final int dryAllowFinal = dryAllowedLength;
+        Pace.Monitor paceMonitor = new Pace.Monitor(app, EngineSetup.paceMode(app), EngineSetup.paceFixedTps(app), null);
+        paceMonitor.start();
+        boolean ran;
+        try {
+            ran = EngineBridge.tryGenerate(model, sent.toString(),
+                    () -> EngineSetup.apply(app, EngineSetup.fastModeOn(app), replyTokens, effFinal, dryMultFinal, dryAllowFinal), delta -> {
+                if (gone.get()) return;
+                paceMonitor.observeStats(EngineBridge.readStats());
+                String full = new String(delta, StandardCharsets.UTF_8);
+                rawText.setLength(0);
+                rawText.append(full);
+                if (pieces[0]++ == 0) firstPieceNs[0] = System.nanoTime();
+                if (stream) {
+                    ThinkParser.State st = ThinkParser.parse(full);
+                    String rPiece = st.thinking.startsWith(sentReasoning.toString())
+                            ? st.thinking.substring(sentReasoning.length()) : "";
+                    String cPiece = st.answer.startsWith(sentContent.toString())
+                            ? st.answer.substring(sentContent.length()) : "";
+                    if (!rPiece.isEmpty()) {
+                        sentReasoning.append(rPiece);
+                        try {
+                            out.write(ConnectHttp.event(reasoningChunk(id, created, rPiece)));
+                            out.flush();
+                        } catch (IOException e) {
+                            gone.set(true);
+                            EngineBridge.stop();
+                            return;
+                        }
+                    }
+                    if (!cPiece.isEmpty()) {
+                        sentContent.append(cPiece);
+                        try {
+                            out.write(ConnectHttp.event(chunk(id, created, cPiece, null)));
+                            out.flush();
+                        } catch (IOException e) {
+                            gone.set(true);
+                            EngineBridge.stop();
+                            return;
+                        }
+                    }
                 }
-            }
-        });
+            });
+        } finally {
+            paceMonitor.stop();
+        }
         if (!ran) {
             String message = "The model is answering another question. Try again in a moment.";
             if (stream) {
@@ -240,9 +290,16 @@ final class ConnectServer {
             out.write(ConnectHttp.event(chunk(id, created, null, finish)));
             out.write(ConnectHttp.DONE);
         } else {
+            ThinkParser.State st = ThinkParser.parse(rawText.toString());
+            StringBuilder msgJson = new StringBuilder();
+            msgJson.append("{\"role\":\"assistant\",\"content\":").append(ConnectHttp.quote(st.answer));
+            if (st.hasThink && !st.thinking.isEmpty()) {
+                msgJson.append(",\"reasoning_content\":").append(ConnectHttp.quote(st.thinking));
+            }
+            msgJson.append("}");
             String json = "{\"id\":\"" + id + "\",\"object\":\"chat.completion\",\"created\":" + created + ",\"model\":\"" + MODEL_ID
-                    + "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":" + ConnectHttp.quote(text.toString())
-                    + "},\"finish_reason\":\"" + finish + "\"}],\"usage\":{\"completion_tokens\":" + pieces[0] + "}}";
+                    + "\",\"choices\":[{\"index\":0,\"message\":" + msgJson
+                    + ",\"finish_reason\":\"" + finish + "\"}],\"usage\":{\"completion_tokens\":" + pieces[0] + "}}";
             out.write(ConnectHttp.response(200, json));
         }
         Log.i(TAG, "answered " + pkg + ", " + pieces[0] + " pieces, " + finish);
@@ -252,5 +309,11 @@ final class ConnectServer {
         return "{\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + created + ",\"model\":\"" + MODEL_ID
                 + "\",\"choices\":[{\"index\":0,\"delta\":" + (delta == null ? "{}" : "{\"content\":" + ConnectHttp.quote(delta) + "}")
                 + ",\"finish_reason\":" + (finish == null ? "null" : "\"" + finish + "\"") + "}]}";
+    }
+
+    private static String reasoningChunk(String id, long created, String reasoningDelta) {
+        return "{\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + created + ",\"model\":\"" + MODEL_ID
+                + "\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":" + ConnectHttp.quote(reasoningDelta) + "}"
+                + ",\"finish_reason\":null}]}";
     }
 }

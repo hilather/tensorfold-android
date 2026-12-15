@@ -30,7 +30,7 @@ final class EngineBridge {
 
     /**
      * setup runs while holding the lock, just before the engine starts: the engine reads its switches (reply length,
-     * fast mode) at the start of each run, and the chat and connected apps may want different ones.
+     * precision, drafter, cache, thinking, DRY) at the start of each run.
      */
     static void generate(String model, String prompt, Runnable setup, Stream stream) {
         if (!loaded) throw new IllegalStateException("Native engine unavailable");
@@ -59,7 +59,21 @@ final class EngineBridge {
     static void stop() { if (loaded) stopNative(); }
     static void reset() { if (loaded) resetNative(); }
 
+    /** Sets the mid-run decode pace cap in tokens/sec (0 = uncapped). Safe to call from any thread mid-reply. */
+    static void setPace(float tps) {
+        if (loaded) setPaceNative(Float.isFinite(tps) && tps > 0f ? tps : 0f);
+    }
+
+    /** Reads the live per-reply engine stats snapshot (safe to poll every 1 s during generation). */
+    static PerfStats.Snapshot readStats() {
+        if (!loaded) return PerfStats.Snapshot.EMPTY;
+        long[] v = statsNative();
+        return PerfStats.Snapshot.fromRaw(v);
+    }
+
     private static native void generateNative(String model, byte[] prompt, Stream stream);
     private static native void stopNative();
     private static native void resetNative();
+    private static native void setPaceNative(float tps);
+    private static native long[] statsNative();
 }

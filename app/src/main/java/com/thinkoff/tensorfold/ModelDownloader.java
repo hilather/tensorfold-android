@@ -43,15 +43,27 @@ final class ModelDownloader {
     private static final int[] RETRY_WAIT_S = {5, 10, 20, 40, 60};
     static final String PREFS = "tf.download";
     static final String PREF_ALLOW_MOBILE = "allowMobileData";
+    static final String PREF_CUSTOM_BASE_URL = "customModelBaseUrl";
+    private static final int MAX_CUSTOM_URL_LEN = 512;
 
     static final class ManifestFile {
         final String path;
         final long size;
         final String sha256;
+        /** Optional per-file override (schema 2); null inherits Manifest.repo / Manifest.revision. */
+        final String repo;
+        final String revision;
+
         ManifestFile(String path, long size, String sha256) {
+            this(path, size, sha256, null, null);
+        }
+
+        ManifestFile(String path, long size, String sha256, String repo, String revision) {
             this.path = path;
             this.size = size;
             this.sha256 = sha256;
+            this.repo = repo;
+            this.revision = revision;
         }
     }
 
@@ -65,7 +77,9 @@ final class ModelDownloader {
     }
 
     static final class Manifest {
+        final int schema;
         final String name;
+        final String folder;
         final String repo;
         final String revision;
         final String licenseName;
@@ -77,7 +91,15 @@ final class ModelDownloader {
         Manifest(String name, String repo, String revision, String licenseName,
                  String attribution, long totalBytes,
                  List<ManifestFile> files, List<ManifestCopy> copies) {
+            this(1, name, "model", repo, revision, licenseName, attribution, totalBytes, files, copies);
+        }
+
+        Manifest(int schema, String name, String folder, String repo, String revision, String licenseName,
+                 String attribution, long totalBytes,
+                 List<ManifestFile> files, List<ManifestCopy> copies) {
+            this.schema = schema;
             this.name = name;
+            this.folder = folder;
             this.repo = repo;
             this.revision = revision;
             this.licenseName = licenseName;
@@ -88,7 +110,9 @@ final class ModelDownloader {
         }
 
         String fileUrl(ManifestFile f) {
-            return HF_BASE + "/" + repo + "/resolve/" + revision + "/" + f.path;
+            String r = (f.repo != null && !f.repo.isEmpty()) ? f.repo : repo;
+            String rev = (f.revision != null && !f.revision.isEmpty()) ? f.revision : revision;
+            return HF_BASE + "/" + r + "/resolve/" + rev + "/" + f.path;
         }
     }
 
@@ -115,14 +139,21 @@ final class ModelDownloader {
     static synchronized ModelDownloader get(Context ctx) throws Exception {
         if (instance == null) {
             Context app = ctx.getApplicationContext();
-            instance = new ModelDownloader(app, new File(app.getExternalFilesDir(null), "model"));
+            Manifest mf = loadManifest(app);
+            File ext = app.getExternalFilesDir(null);
+            if (ext == null) throw new IOException("External storage unavailable");
+            instance = new ModelDownloader(app, mf, new File(ext, mf.folder));
         }
         return instance;
     }
 
     ModelDownloader(Context ctx, File destDir) throws Exception {
+        this(ctx, loadManifest(ctx), destDir);
+    }
+
+    ModelDownloader(Context ctx, Manifest manifest, File destDir) {
         this.appContext = ctx.getApplicationContext();
-        this.manifest = loadManifest(ctx);
+        this.manifest = manifest;
         this.destDir = destDir;
     }
 
@@ -137,15 +168,90 @@ final class ModelDownloader {
         e.putBoolean(PREF_ALLOW_MOBILE, allowed).apply();
     }
 
+    /** Returns the normalized custom model base URL (e.g. http://192.168.1.50:8000/qwen4), or "" for Hugging Face. */
+    static String customBaseUrl(Context ctx) {
+        String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_CUSTOM_BASE_URL, "");
+        if (raw == null || raw.trim().isEmpty()) return "";
+        if (validateCustomBaseUrl(raw) != null) return "";
+        return normalizeBaseUrl(raw);
+    }
+
+    static void setCustomBaseUrl(Context ctx, String raw) {
+        SharedPreferences.Editor e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+        if (raw == null || raw.trim().isEmpty()) {
+            e.remove(PREF_CUSTOM_BASE_URL).apply();
+        } else {
+            e.putString(PREF_CUSTOM_BASE_URL, normalizeBaseUrl(raw)).apply();
+        }
+    }
+
+    /**
+     * Validates an optional user-configured custom model mirror base URL.
+     * Blank/empty is valid (uses Hugging Face). Non-empty allows http:// or https:// including local/LAN IPs,
+     * hostnames, and custom ports; refuses embedded credentials, query/fragment, control chars, or non-HTTP schemes.
+     * Every downloaded file is still verified against its pinned SHA-256 in the manifest.
+     */
+    static String validateCustomBaseUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        String s = raw.trim();
+        if (s.length() > MAX_CUSTOM_URL_LEN) return "URL is too long (max " + MAX_CUSTOM_URL_LEN + " chars)";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return "URL contains spaces or control characters";
+        }
+        try {
+            java.net.URI u = new java.net.URI(s);
+            String scheme = u.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return "URL must start with http:// or https://";
+            }
+            if (u.getRawUserInfo() != null) {
+                return "URL must not include embedded credentials";
+            }
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) {
+                return "URL has no host or IP address";
+            }
+            if (u.getRawQuery() != null || u.getRawFragment() != null) {
+                return "Base URL must not include ?query or #fragment";
+            }
+            new URL(s);
+            return null;
+        } catch (Exception e) {
+            return "Malformed URL (example: http://192.168.1.50:8000/Qwen4-35B-A3B-Heretic-NVFP4)";
+        }
+    }
+
+    static String normalizeBaseUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
+    /** Resolves the download URL for one manifest file using customBaseUrl when set, otherwise Hugging Face. */
+    static String resolveFileUrl(Manifest manifest, ManifestFile f, String customBase) {
+        if (customBase != null && !customBase.trim().isEmpty() && validateCustomBaseUrl(customBase) == null) {
+            return normalizeBaseUrl(customBase) + "/" + f.path;
+        }
+        return manifest.fileUrl(f);
+    }
+
     /** Null if downloading is fine on the current network, else the reason it is not. */
     static String networkProblem(Context ctx) {
         ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
         Network n = cm == null ? null : cm.getActiveNetwork();
         NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
-        if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            return "No internet connection.";
+        boolean hasCustom = !customBaseUrl(ctx).isEmpty();
+        if (caps == null) {
+            return hasCustom ? "No Wi-Fi or network connection." : "No internet connection.";
         }
-        boolean unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        boolean hasLocalTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !(hasCustom && hasLocalTransport)) {
+            return hasCustom ? "Connect to your local Wi-Fi network." : "No internet connection.";
+        }
+        boolean unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) || (hasCustom && hasLocalTransport);
         if (!unmetered && !mobileDataAllowed(ctx)) {
             return "On mobile data. Connect to Wi-Fi, or turn on \"Use mobile data\" below.";
         }
@@ -161,49 +267,92 @@ final class ModelDownloader {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            JSONObject root = new JSONObject(bos.toString(StandardCharsets.UTF_8.name()));
-            String name = root.getString("name");
-            String repo = root.getString("repo");
-            String rev = root.getString("revision");
-            String lic = root.optJSONObject("license") != null
-                    ? root.getJSONObject("license").optString("name", "Apache License 2.0")
-                    : "Apache License 2.0";
-            StringBuilder attr = new StringBuilder();
-            JSONArray attrArr = root.optJSONArray("attribution");
-            if (attrArr != null) {
-                for (int i = 0; i < attrArr.length(); i++) {
-                    if (i > 0) attr.append(" ");
-                    attr.append(attrArr.getString(i));
-                }
-            }
-            long total = root.getLong("totalBytes");
-            JSONArray filesArr = root.getJSONArray("files");
-            List<ManifestFile> files = new ArrayList<>(filesArr.length());
-            for (int i = 0; i < filesArr.length(); i++) {
-                JSONObject fo = filesArr.getJSONObject(i);
-                String p = fo.getString("path");
-                validateRelativePath(p);
-                files.add(new ManifestFile(p, fo.getLong("size"), fo.getString("sha256").toLowerCase(Locale.US)));
-            }
-            List<ManifestCopy> copies = new ArrayList<>();
-            JSONArray copiesArr = root.optJSONArray("copies");
-            if (copiesArr != null) {
-                for (int i = 0; i < copiesArr.length(); i++) {
-                    JSONObject co = copiesArr.getJSONObject(i);
-                    String p = co.getString("path");
-                    String f = co.getString("from");
-                    validateRelativePath(p);
-                    validateRelativePath(f);
-                    copies.add(new ManifestCopy(p, f));
-                }
-            }
-            return new Manifest(name, repo, rev, lic, attr.toString(), total, files, copies);
+            return parseManifest(bos.toString(StandardCharsets.UTF_8.name()));
         }
     }
 
-    private static void validateRelativePath(String p) throws IOException {
+    static Manifest parseManifest(String jsonText) throws Exception {
+        JSONObject root = new JSONObject(jsonText);
+        int schema = root.optInt("schema", 1);
+        if (schema != 1 && schema != 2) {
+            throw new IOException("Unsupported manifest schema: " + schema);
+        }
+        String name = root.getString("name");
+        String folder = root.optString("folder", "model").trim();
+        validateFolder(folder);
+        String repo = root.getString("repo");
+        validateRepo(repo);
+        String rev = root.getString("revision");
+        validateRevision(rev);
+        String lic = root.optJSONObject("license") != null
+                ? root.getJSONObject("license").optString("name", "Apache License 2.0")
+                : "Apache License 2.0";
+        StringBuilder attr = new StringBuilder();
+        JSONArray attrArr = root.optJSONArray("attribution");
+        if (attrArr != null) {
+            for (int i = 0; i < attrArr.length(); i++) {
+                if (i > 0) attr.append(" ");
+                attr.append(attrArr.getString(i));
+            }
+        }
+        long total = root.getLong("totalBytes");
+        JSONArray filesArr = root.getJSONArray("files");
+        List<ManifestFile> files = new ArrayList<>(filesArr.length());
+        for (int i = 0; i < filesArr.length(); i++) {
+            JSONObject fo = filesArr.getJSONObject(i);
+            String p = fo.getString("path");
+            validateRelativePath(p);
+            String fRepo = fo.has("repo") && !fo.isNull("repo") ? fo.getString("repo") : null;
+            String fRev = fo.has("revision") && !fo.isNull("revision") ? fo.getString("revision") : null;
+            if (fRepo != null) {
+                if (schema < 2) throw new IOException("Per-file repo override requires schema 2: " + p);
+                validateRepo(fRepo);
+            }
+            if (fRev != null) {
+                if (schema < 2) throw new IOException("Per-file revision override requires schema 2: " + p);
+                validateRevision(fRev);
+            }
+            files.add(new ManifestFile(p, fo.getLong("size"), fo.getString("sha256").toLowerCase(Locale.US), fRepo, fRev));
+        }
+        List<ManifestCopy> copies = new ArrayList<>();
+        JSONArray copiesArr = root.optJSONArray("copies");
+        if (copiesArr != null) {
+            for (int i = 0; i < copiesArr.length(); i++) {
+                JSONObject co = copiesArr.getJSONObject(i);
+                String p = co.getString("path");
+                String f = co.getString("from");
+                validateRelativePath(p);
+                validateRelativePath(f);
+                copies.add(new ManifestCopy(p, f));
+            }
+        }
+        return new Manifest(schema, name, folder, repo, rev, lic, attr.toString(), total, files, copies);
+    }
+
+    static void validateRelativePath(String p) throws IOException {
         if (p == null || p.isEmpty() || p.startsWith("/") || p.contains("..") || p.contains("\\")) {
             throw new IOException("Unsafe manifest path: " + p);
+        }
+    }
+
+    static void validateFolder(String folder) throws IOException {
+        if (folder == null || folder.isEmpty() || folder.contains("/") || folder.contains("\\")
+                || folder.contains("..") || !folder.matches("[A-Za-z0-9._-]+")) {
+            throw new IOException("Unsafe manifest folder: " + folder);
+        }
+    }
+
+    static void validateRepo(String repo) throws IOException {
+        if (repo == null || repo.isEmpty() || repo.contains("..")
+                || !repo.matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")) {
+            throw new IOException("Unsafe manifest repo: " + repo);
+        }
+    }
+
+    static void validateRevision(String rev) throws IOException {
+        if (rev == null || rev.isEmpty() || rev.contains("..")
+                || !rev.matches("[A-Za-z0-9._-]+")) {
+            throw new IOException("Unsafe manifest revision: " + rev);
         }
     }
 
@@ -300,9 +449,28 @@ final class ModelDownloader {
                 }
 
                 File part = new File(destDir, f.path + ".part");
-                if (part.isFile() && part.length() > f.size) {
-                    part.delete();
+                File partMeta = new File(destDir, f.path + ".part.meta");
+                String expectedMeta = f.sha256 + "\n" + resolveFileUrl(manifest, f, customBaseUrl(appContext));
+                if (part.isFile()) {
+                    boolean stale = part.length() > f.size;
+                    if (!stale && partMeta.isFile()) {
+                        try {
+                            String got = new String(java.nio.file.Files.readAllBytes(partMeta.toPath()), StandardCharsets.UTF_8);
+                            if (!expectedMeta.equals(got)) stale = true;
+                        } catch (IOException ignored) {
+                            stale = true;
+                        }
+                    } else if (!stale) {
+                        stale = true;
+                    }
+                    if (stale) {
+                        part.delete();
+                        partMeta.delete();
+                    }
                 }
+                try {
+                    java.nio.file.Files.write(partMeta.toPath(), expectedMeta.getBytes(StandardCharsets.UTF_8));
+                } catch (IOException ignored) {}
 
                 boolean verified = false;
                 int mismatches = 0;
@@ -363,6 +531,7 @@ final class ModelDownloader {
                     listener.onError("Could not finalize file: " + f.path);
                     return;
                 }
+                partMeta.delete();
                 completedBeforeCurrent += f.size;
             }
 
@@ -414,7 +583,10 @@ final class ModelDownloader {
         long existing = part.isFile() ? part.length() : 0L;
         if (existing == f.size) return;
 
-        HttpURLConnection conn = openFollowingRedirects(manifest.fileUrl(f), existing);
+        String customBase = customBaseUrl(appContext);
+        boolean isCustom = !customBase.isEmpty();
+        String fileUrl = resolveFileUrl(manifest, f, customBase);
+        HttpURLConnection conn = openFollowingRedirects(fileUrl, existing, isCustom);
         activeConn = conn;
         if (cancelled.get()) conn.disconnect();
         try {
@@ -428,7 +600,7 @@ final class ModelDownloader {
             } else if (code == 416) { // Range Not Satisfiable
                 part.delete();
                 conn.disconnect();
-                conn = openFollowingRedirects(manifest.fileUrl(f), 0);
+                conn = openFollowingRedirects(fileUrl, 0, isCustom);
                 activeConn = conn;
                 code = conn.getResponseCode();
                 if (code != HttpURLConnection.HTTP_OK) {
@@ -438,6 +610,15 @@ final class ModelDownloader {
                 existing = 0;
             } else {
                 throw new IOException("HTTP " + code + " for " + f.path);
+            }
+
+            long contentLen = conn.getContentLengthLong();
+            if (contentLen > 0) {
+                long expectedTransfer = append ? (f.size - existing) : f.size;
+                if (contentLen != expectedTransfer) {
+                    throw new IOException("Unexpected Content-Length for " + f.path
+                            + " (" + formatBytes(contentLen) + ", expected " + formatBytes(expectedTransfer) + ")");
+                }
             }
 
             long written = existing;
@@ -450,6 +631,10 @@ final class ModelDownloader {
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     if (cancelled.get()) return;
+                    if (written + n > f.size) {
+                        throw new IOException("Download exceeded expected size for " + f.path
+                                + " (expected " + formatBytes(f.size) + ")");
+                    }
                     out.write(buf, 0, n);
                     written += n;
                     long now = System.currentTimeMillis();
@@ -475,14 +660,55 @@ final class ModelDownloader {
         }
     }
 
-    private HttpURLConnection openFollowingRedirects(String urlStr, long rangeStart) throws IOException {
+    static int effectivePort(URL u) {
+        int p = u.getPort();
+        if (p != -1) return p;
+        return "https".equalsIgnoreCase(u.getProtocol()) ? 443 : 80;
+    }
+
+    /**
+     * Validates a redirect hop for ModelDownloader:
+     *  - Always requires http/https scheme and no embedded userinfo.
+     *  - Default Hugging Face downloads require https on every hop.
+     *  - Custom LAN/mirror downloads forbid HTTPS->HTTP downgrade and cross-host or cross-port pivots.
+     */
+    static String validateRedirectHop(URL initial, URL current, int hop, boolean isCustomSource) {
+        String proto = current.getProtocol() == null ? "" : current.getProtocol().toLowerCase(Locale.ROOT);
+        if (!"http".equals(proto) && !"https".equals(proto)) {
+            return "Refused non-HTTP redirect scheme: " + proto;
+        }
+        if (current.getUserInfo() != null) {
+            return "Refused redirect with embedded credentials";
+        }
+        if (!isCustomSource && !"https".equals(proto)) {
+            return "Refused non-HTTPS redirect during Hugging Face download";
+        }
+        if (isCustomSource && hop > 0) {
+            boolean initialHttps = "https".equalsIgnoreCase(initial.getProtocol());
+            if (initialHttps && !"https".equals(proto)) {
+                return "Refused HTTPS-to-HTTP downgrade redirect on custom source";
+            }
+            String initialHost = initial.getHost() == null ? "" : initial.getHost().toLowerCase(Locale.ROOT);
+            String curHost = current.getHost() == null ? "" : current.getHost().toLowerCase(Locale.ROOT);
+            if (!initialHost.equals(curHost) || effectivePort(initial) != effectivePort(current)) {
+                return "Refused cross-origin redirect on custom download source (" + curHost + ":" + effectivePort(current) + ")";
+            }
+        }
+        return null;
+    }
+
+    private HttpURLConnection openFollowingRedirects(String urlStr, long rangeStart, boolean isCustomSource) throws IOException {
         String current = urlStr;
+        URL initial = new URL(urlStr);
         for (int hops = 0; hops < MAX_REDIRECTS; hops++) {
-            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            URL curUrl = new URL(current);
+            String hopErr = validateRedirectHop(initial, curUrl, hops, isCustomSource);
+            if (hopErr != null) throw new IOException(hopErr);
+            HttpURLConnection conn = (HttpURLConnection) curUrl.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestProperty("User-Agent", "LocalFrontier-Android/0.3");
+            conn.setRequestProperty("User-Agent", AppInfo.USER_AGENT);
             if (rangeStart > 0) {
                 conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
             }
@@ -498,7 +724,7 @@ final class ModelDownloader {
                 String loc = conn.getHeaderField("Location");
                 conn.disconnect();
                 if (loc == null || loc.isEmpty()) throw new IOException("Redirect without Location");
-                current = new URL(new URL(current), loc).toString();
+                current = new URL(curUrl, loc).toString();
                 continue;
             }
             return conn;

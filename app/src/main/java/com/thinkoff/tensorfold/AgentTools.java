@@ -44,9 +44,13 @@ final class AgentTools {
 
     /** Appended to the system text. Its wording is what was tried on the Mac; change it only with a new test run. */
     static String systemBlock(Date now) {
+        return systemBlock(now, false);
+    }
+
+    static String systemBlock(Date now, boolean webToolsOn) {
         SimpleDateFormat day = new SimpleDateFormat("EEEE yyyy-MM-dd", Locale.US);
         SimpleDateFormat time = new SimpleDateFormat("HH:mm", Locale.US);
-        return "Today is " + day.format(now) + ", the time is " + time.format(now) + ". "
+        String base = "Today is " + day.format(now) + ", the time is " + time.format(now) + ". "
                 + "Use a tool only when the request needs one.\n"
                 + "To use a tool, reply only with a call like this:\n"
                 + "<tool_call>\n<function=set_timer>\n<parameter=minutes>\n10\n</parameter>\n</function>\n</tool_call>\n"
@@ -57,6 +61,11 @@ final class AgentTools {
                 + "send_message: to, text (the user taps Send)\n"
                 + "save_note: text (a fact to remember)\n"
                 + "search_notes: query";
+        if (webToolsOn) {
+            base += "\nweb_search: query"
+                    + "\nfetch_page: url (one of the search results, or a URL the user gave)";
+        }
+        return base;
     }
 
     static final class Call {
@@ -214,9 +223,60 @@ final class AgentTools {
         }
     }
 
+    interface ConfirmHost {
+        /** Blocks off-UI thread until user taps Allow or Cancel in a dialog showing exact tool args. */
+        boolean confirmToolDialog(Call c, String summary);
+        /** Blocks off-UI thread until user taps Send or Skip on status bar (60 s timeout -> false). */
+        boolean confirmFollowUpSearch(String query);
+    }
+
+    static String describeCallForConfirm(Call c) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("A web page was read in this turn. Confirm before running ").append(c.name).append(":\n");
+        for (Map.Entry<String, String> e : c.args.entrySet()) {
+            sb.append("\n").append(e.getKey()).append(": ").append(e.getValue());
+        }
+        return sb.toString();
+    }
+
     static Result run(Activity a, Call c) {
+        return run(a, c, false, null, null, null);
+    }
+
+    /**
+     * Runs one tool call, enforcing {@link WebSecurity.TurnGuard} taint, URL allow-list,
+     * and confirmation dialogs/prompts. Must be called off the UI thread when web tools or confirmations may run.
+     */
+    static Result run(Activity a, Call c, boolean webToolsOn, WebSecurity.TurnGuard guard,
+                      WebTools.StatusSink status, ConfirmHost confirm) {
         try {
+            if (guard != null) {
+                WebSecurity.PolicyCheck policy = guard.checkToolPolicy(c);
+                if (policy.decision == WebSecurity.Decision.REFUSE) {
+                    boolean shouldAnswer = "search_notes".equals(c.name) || "fetch_page".equals(c.name) || "web_search".equals(c.name);
+                    return new Result(policy.reason + ".", "⚠️ Blocked: " + policy.reason, shouldAnswer);
+                }
+                if (policy.decision == WebSecurity.Decision.NEEDS_SEARCH_CONFIRM) {
+                    String q = arg(c, "query");
+                    if (q.isEmpty()) return Result.refused("the search query is empty");
+                    boolean ok = confirm != null && confirm.confirmFollowUpSearch(q);
+                    if (!ok) {
+                        return new Result("The user declined the web search.", "🔎 Search declined: " + q, true);
+                    }
+                } else if (policy.decision == WebSecurity.Decision.NEEDS_CONFIRM_DIALOG) {
+                    boolean ok = confirm != null && confirm.confirmToolDialog(c, describeCallForConfirm(c));
+                    if (!ok) {
+                        return new Result("The user declined " + c.name + ".", "⚠️ Declined: " + c.name, false);
+                    }
+                }
+            }
             switch (c.name) {
+                case "web_search":
+                    if (!webToolsOn) return Result.refused("web lookups are turned off in Settings");
+                    return WebTools.runSearch(a, arg(c, "query"), guard != null ? guard : new WebSecurity.TurnGuard(), status);
+                case "fetch_page":
+                    if (!webToolsOn) return Result.refused("web lookups are turned off in Settings");
+                    return WebTools.runFetch(a, arg(c, "url"), guard != null ? guard : new WebSecurity.TurnGuard(), status);
                 case "set_timer": return timer(a, c);
                 case "set_alarm": return alarm(a, c);
                 case "add_event": return event(a, c);

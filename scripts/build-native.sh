@@ -16,7 +16,16 @@ if [ "$HEAD" != "$PIN" ] && [ "${TF_ALLOW_UNPINNED:-0}" != 1 ]; then
 fi
 VK_OUT_DIR=${VK_OUT_DIR:-$ROOT/.native}
 export VK_OUT_DIR
-HOST=${NDK_HOST_TAG:-darwin-x86_64}
+if [ -z "${NDK_HOST_TAG:-}" ]; then
+  case "$(uname -s)" in
+    Linux) HOST=linux-x86_64 ;;
+    Darwin) HOST=darwin-x86_64 ;;
+    *) HOST=linux-x86_64 ;;
+  esac
+else
+  HOST=$NDK_HOST_TAG
+fi
+export NDK_HOST_TAG="$HOST"
 TOOL="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST"
 JNI="$ROOT/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$VK_OUT_DIR" "$JNI"

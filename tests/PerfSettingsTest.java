@@ -1,0 +1,115 @@
+package com.thinkoff.tensorfold;
+
+/**
+ * JVM unit tests for Section 5 (Performance and Heat settings):
+ *  - 5b: PerfStats formatting with 0 drafted ("draft off"), 0 cache lookups (no div-by-zero),
+ *        normal values, battery temperature + thermal state, missing thermal data ("no thermal data"),
+ *        and pinning warm-up indicator.
+ *  - 5a: Pace.Controller state machine (Off, Fixed 4..15, Auto cool / MODERATE 70% / headroom >= 0.85 /
+ *        SEVERE 50% / CRITICAL pause, and missing thermal fallback).
+ *  - 5e/5d: EngineSetup safeMaxCacheMb (12 GB + NPU <= 3584, <= MemAvailable - 1.5 GB, drafter deduction),
+ *        autoCacheMb, and pinPct clamping.
+ */
+public final class PerfSettingsTest {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) {
+        testPerfStatsFormatting();
+        testPaceController();
+        testCacheAndPinMath();
+        System.out.println("PerfSettingsTest ok");
+    }
+
+    private static void testPerfStatsFormatting() {
+        // 1. Zero drafted & zero cache lookups (no div-by-zero; shows "draft off")
+        PerfStats.Snapshot empty = new PerfStats.Snapshot(10, 1000, 0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0, 512);
+        String sEmpty = PerfStats.formatReadout(empty, null, null, false, false);
+        check(sEmpty.contains("draft off"), "expected draft off: " + sEmpty);
+        check(!sEmpty.contains("cache "), "0 cache lookups must not show cache %: " + sEmpty);
+        check(sEmpty.contains("no thermal data"), "missing thermal must say no thermal data: " + sEmpty);
+        check(!sEmpty.contains("°C"), "missing battery temp must not be guessed: " + sEmpty);
+
+        // 2. Full realistic snapshot matching Section 5b example
+        PerfStats.Snapshot full = new PerfStats.Snapshot(
+                113, 10000, 170, 10000, 71, 100, 880, 120, 12.0f, 10.5f, 0f, 200, 1000);
+        String sFull = PerfStats.formatReadout(full, 38.5f, "MODERATE", true, true);
+        check(sFull.contains("11.2 tok/s"), "decode tps: " + sFull);
+        check(sFull.contains("draft 71%"), "draft pct: " + sFull);
+        check(sFull.contains("cache 88%"), "cache pct: " + sFull);
+        check(sFull.contains("prompt 17 tok/s"), "prompt tps: " + sFull);
+        check(sFull.contains("38.5°C MODERATE"), "temp+thermal: " + sFull);
+        check(sFull.contains("pin 200/1000"), "pin slots: " + sFull);
+
+        // 3. Pinning requested before heat file exists -> "pin warming up"
+        PerfStats.Snapshot cold = new PerfStats.Snapshot(5, 500, 10, 100, 0, 0, 10, 10, 0f, 0f, 6.0f, 0, 500);
+        String sCold = PerfStats.formatReadout(cold, 35.0f, "NONE", true, true);
+        check(sCold.contains("pin warming up"), "expected pin warming up: " + sCold);
+        check(sCold.contains("cap 6.0"), "expected pace cap: " + sCold);
+
+        // 4. Diagnostics string includes all fields cleanly
+        String diag = PerfStats.formatDiagnostics(full, 38.5f, "MODERATE", true);
+        check(diag.contains("generated=113") && diag.contains("draft=71/100") && diag.contains("battery_c=38.5"),
+                "diagnostics incomplete: " + diag);
+    }
+
+    private static void testPaceController() {
+        // Off mode always returns 0
+        Pace.Controller off = new Pace.Controller(Pace.MODE_OFF, 8, true);
+        Pace.Action aOff = off.updateThermal(Pace.ThermalLevel.CRITICAL, 0.99f);
+        check(aOff.targetTps == 0f && !aOff.stopTooHot, "Off mode must not cap or stop");
+
+        // Fixed mode clamps to 4..15
+        Pace.Controller fixLow = new Pace.Controller(Pace.MODE_FIXED, 1, true);
+        check(fixLow.evaluate().targetTps == 4f, "Fixed min clamp");
+        Pace.Controller fixHigh = new Pace.Controller(Pace.MODE_FIXED, 99, true);
+        check(fixHigh.evaluate().targetTps == 15f, "Fixed max clamp");
+
+        // Auto mode with thermal data: observe 64 tokens at ~10 tok/s baseline
+        Pace.Controller auto = new Pace.Controller(Pace.MODE_AUTO, 8, true);
+        // 65 tokens in 6400 ms -> (65-1)/6.4 = 10.0 tok/s, locks baseline
+        auto.observeStats(new PerfStats.Snapshot(65, 6400, 0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0, 0));
+        check(Math.abs(auto.baselineTps() - 10.0f) < 0.05f, "baseline: " + auto.baselineTps());
+
+        // Cool -> uncapped
+        Pace.Action cool = auto.updateThermal(Pace.ThermalLevel.LIGHT, 0.50f);
+        check(cool.targetTps == 0f && !cool.stopTooHot, "cool uncapped");
+
+        // Headroom >= 0.85 promotes to MODERATE -> 70% of 10.0 = 7.0 tok/s
+        Pace.Action hr = auto.updateThermal(Pace.ThermalLevel.LIGHT, 0.86f);
+        check(Math.abs(hr.targetTps - 7.0f) < 0.05f && !hr.stopTooHot, "headroom 70%: " + hr.targetTps);
+
+        // SEVERE -> 50% of 10.0 = 5.0 tok/s
+        Pace.Action sev = auto.updateThermal(Pace.ThermalLevel.SEVERE, 0.92f);
+        check(Math.abs(sev.targetTps - 5.0f) < 0.05f && !sev.stopTooHot, "severe 50%: " + sev.targetTps);
+
+        // CRITICAL -> stopTooHot
+        Pace.Action crit = auto.updateThermal(Pace.ThermalLevel.CRITICAL, 1.0f);
+        check(crit.stopTooHot, "critical must stop");
+
+        // No thermal data -> Auto behaves like Off
+        Pace.Controller noTherm = new Pace.Controller(Pace.MODE_AUTO, 8, false);
+        Pace.Action aNoTherm = noTherm.updateThermal(Pace.ThermalLevel.CRITICAL, 1.0f);
+        check(aNoTherm.targetTps == 0f && !aNoTherm.stopTooHot, "no thermal data acts like Off");
+    }
+
+    private static void testCacheAndPinMath() {
+        // 12 GB phone (11800 MB total, 7000 MB avail) with NPU on -> <= 3584 AND <= MemAvail - 1536 - 900
+        int max12Npu = EngineSetup.safeMaxCacheMb(7000, 11800, 0, true);
+        check(max12Npu <= 3584 && max12Npu <= 7000 - 1536, "12 GB NPU cap: " + max12Npu);
+
+        // Tighter memory: 4500 MB avail, NPU off, 300 MB drafter -> 4500 - 1536 - 300 = 2664 MB
+        int maxTight = EngineSetup.safeMaxCacheMb(4500, 12000, 300, false);
+        check(maxTight == 2664, "tight drafter deduction: " + maxTight);
+
+        // 16 GB phone (16000 MB total, 12000 MB avail) -> never above engine 4608 MB clamp
+        int max16 = EngineSetup.safeMaxCacheMb(12000, 16000, 0, false);
+        check(max16 == 4608, "16 GB engine clamp: " + max16);
+
+        // Pin % clamp 0..80
+        check(EngineSetup.clampPinPct(-5) == 0, "pin min");
+        check(EngineSetup.clampPinPct(50) == 50, "pin mid");
+        check(EngineSetup.clampPinPct(95) == 80, "pin max");
+    }
+}
