@@ -43,6 +43,8 @@ final class ModelDownloader {
     private static final int[] RETRY_WAIT_S = {5, 10, 20, 40, 60};
     static final String PREFS = "tf.download";
     static final String PREF_ALLOW_MOBILE = "allowMobileData";
+    static final String PREF_CUSTOM_BASE_URL = "customModelBaseUrl";
+    private static final int MAX_CUSTOM_URL_LEN = 512;
 
     static final class ManifestFile {
         final String path;
@@ -166,15 +168,90 @@ final class ModelDownloader {
         e.putBoolean(PREF_ALLOW_MOBILE, allowed).apply();
     }
 
+    /** Returns the normalized custom model base URL (e.g. http://192.168.1.50:8000/qwen4), or "" for Hugging Face. */
+    static String customBaseUrl(Context ctx) {
+        String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_CUSTOM_BASE_URL, "");
+        if (raw == null || raw.trim().isEmpty()) return "";
+        if (validateCustomBaseUrl(raw) != null) return "";
+        return normalizeBaseUrl(raw);
+    }
+
+    static void setCustomBaseUrl(Context ctx, String raw) {
+        SharedPreferences.Editor e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+        if (raw == null || raw.trim().isEmpty()) {
+            e.remove(PREF_CUSTOM_BASE_URL).apply();
+        } else {
+            e.putString(PREF_CUSTOM_BASE_URL, normalizeBaseUrl(raw)).apply();
+        }
+    }
+
+    /**
+     * Validates an optional user-configured custom model mirror base URL.
+     * Blank/empty is valid (uses Hugging Face). Non-empty allows http:// or https:// including local/LAN IPs,
+     * hostnames, and custom ports; refuses embedded credentials, query/fragment, control chars, or non-HTTP schemes.
+     * Every downloaded file is still verified against its pinned SHA-256 in the manifest.
+     */
+    static String validateCustomBaseUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        String s = raw.trim();
+        if (s.length() > MAX_CUSTOM_URL_LEN) return "URL is too long (max " + MAX_CUSTOM_URL_LEN + " chars)";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return "URL contains spaces or control characters";
+        }
+        try {
+            java.net.URI u = new java.net.URI(s);
+            String scheme = u.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return "URL must start with http:// or https://";
+            }
+            if (u.getRawUserInfo() != null) {
+                return "URL must not include embedded credentials";
+            }
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) {
+                return "URL has no host or IP address";
+            }
+            if (u.getRawQuery() != null || u.getRawFragment() != null) {
+                return "Base URL must not include ?query or #fragment";
+            }
+            new URL(s);
+            return null;
+        } catch (Exception e) {
+            return "Malformed URL (example: http://192.168.1.50:8000/Qwen4-35B-A3B-Heretic-NVFP4)";
+        }
+    }
+
+    static String normalizeBaseUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
+    /** Resolves the download URL for one manifest file using customBaseUrl when set, otherwise Hugging Face. */
+    static String resolveFileUrl(Manifest manifest, ManifestFile f, String customBase) {
+        if (customBase != null && !customBase.trim().isEmpty() && validateCustomBaseUrl(customBase) == null) {
+            return normalizeBaseUrl(customBase) + "/" + f.path;
+        }
+        return manifest.fileUrl(f);
+    }
+
     /** Null if downloading is fine on the current network, else the reason it is not. */
     static String networkProblem(Context ctx) {
         ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
         Network n = cm == null ? null : cm.getActiveNetwork();
         NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
-        if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            return "No internet connection.";
+        boolean hasCustom = !customBaseUrl(ctx).isEmpty();
+        if (caps == null) {
+            return hasCustom ? "No Wi-Fi or network connection." : "No internet connection.";
         }
-        boolean unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        boolean hasLocalTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !(hasCustom && hasLocalTransport)) {
+            return hasCustom ? "Connect to your local Wi-Fi network." : "No internet connection.";
+        }
+        boolean unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) || (hasCustom && hasLocalTransport);
         if (!unmetered && !mobileDataAllowed(ctx)) {
             return "On mobile data. Connect to Wi-Fi, or turn on \"Use mobile data\" below.";
         }
@@ -506,7 +583,10 @@ final class ModelDownloader {
         long existing = part.isFile() ? part.length() : 0L;
         if (existing == f.size) return;
 
-        HttpURLConnection conn = openFollowingRedirects(manifest.fileUrl(f), existing);
+        String customBase = customBaseUrl(appContext);
+        boolean isCustom = !customBase.isEmpty();
+        String fileUrl = resolveFileUrl(manifest, f, customBase);
+        HttpURLConnection conn = openFollowingRedirects(fileUrl, existing, isCustom);
         activeConn = conn;
         if (cancelled.get()) conn.disconnect();
         try {
@@ -520,7 +600,7 @@ final class ModelDownloader {
             } else if (code == 416) { // Range Not Satisfiable
                 part.delete();
                 conn.disconnect();
-                conn = openFollowingRedirects(manifest.fileUrl(f), 0);
+                conn = openFollowingRedirects(fileUrl, 0, isCustom);
                 activeConn = conn;
                 code = conn.getResponseCode();
                 if (code != HttpURLConnection.HTTP_OK) {
@@ -567,10 +647,26 @@ final class ModelDownloader {
         }
     }
 
-    private HttpURLConnection openFollowingRedirects(String urlStr, long rangeStart) throws IOException {
+    private HttpURLConnection openFollowingRedirects(String urlStr, long rangeStart, boolean isCustomSource) throws IOException {
         String current = urlStr;
+        URL initial = new URL(urlStr);
+        String initialHost = initial.getHost() == null ? "" : initial.getHost().toLowerCase(Locale.ROOT);
+        boolean initialHttps = "https".equalsIgnoreCase(initial.getProtocol());
         for (int hops = 0; hops < MAX_REDIRECTS; hops++) {
-            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            URL curUrl = new URL(current);
+            if (!isCustomSource && !"https".equalsIgnoreCase(curUrl.getProtocol())) {
+                throw new IOException("Refused non-HTTPS redirect during Hugging Face download");
+            }
+            if (isCustomSource && hops > 0) {
+                if (initialHttps && !"https".equalsIgnoreCase(curUrl.getProtocol())) {
+                    throw new IOException("Refused HTTPS-to-HTTP downgrade redirect on custom source");
+                }
+                String curHost = curUrl.getHost() == null ? "" : curUrl.getHost().toLowerCase(Locale.ROOT);
+                if (!initialHost.equals(curHost)) {
+                    throw new IOException("Refused cross-host redirect on custom download source (" + curHost + ")");
+                }
+            }
+            HttpURLConnection conn = (HttpURLConnection) curUrl.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -590,7 +686,7 @@ final class ModelDownloader {
                 String loc = conn.getHeaderField("Location");
                 conn.disconnect();
                 if (loc == null || loc.isEmpty()) throw new IOException("Redirect without Location");
-                current = new URL(new URL(current), loc).toString();
+                current = new URL(curUrl, loc).toString();
                 continue;
             }
             return conn;

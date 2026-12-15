@@ -1594,6 +1594,37 @@ public final class ChatActivity extends Activity {
                         DownloadService.start(this);
                     });
 
+                    String curCustom = ModelDownloader.customBaseUrl(this);
+                    TextView srcLine = new TextView(this);
+                    srcLine.setText(curCustom.isEmpty()
+                            ? "Source: Hugging Face (SHA-256 verified)"
+                            : "Source: " + curCustom + " (SHA-256 verified)");
+                    srcLine.setTextSize(11);
+                    srcLine.setTextColor(curCustom.isEmpty() ? TEXT_DIM : LAVENDER);
+                    srcLine.setGravity(Gravity.CENTER);
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    sLp.topMargin = dp(8);
+                    card.addView(srcLine, sLp);
+
+                    TextView customUrlLink = new TextView(this);
+                    customUrlLink.setText(curCustom.isEmpty()
+                            ? "Use local network / custom download URL…"
+                            : "Change local network download URL…");
+                    customUrlLink.setTextSize(12);
+                    customUrlLink.setTextColor(MAGENTA);
+                    customUrlLink.setTypeface(null, Typeface.BOLD);
+                    customUrlLink.setGravity(Gravity.CENTER);
+                    customUrlLink.setPadding(dp(8), dp(6), dp(8), dp(4));
+                    customUrlLink.setOnClickListener(v -> {
+                        if (downloader.isRunning()) {
+                            Toast.makeText(this, "Pause the download first before changing the source URL.", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        showCustomModelUrlDialog(this::refreshModelCheck);
+                    });
+                    card.addView(customUrlLink);
+
                     TextView hint = new TextView(this);
                     hint.setText("Or copy files via PC to: " + modelDir.getAbsolutePath());
                     hint.setTextSize(10.5f);
@@ -1601,7 +1632,7 @@ public final class ChatActivity extends Activity {
                     hint.setGravity(Gravity.CENTER);
                     LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                    hLp.topMargin = dp(8);
+                    hLp.topMargin = dp(4);
                     card.addView(hint, hLp);
                 } catch (Throwable t) {
                     msg.setText(err);
@@ -3268,6 +3299,22 @@ public final class ChatActivity extends Activity {
         braveEdit.setHintTextColor(TEXT_DIM);
         fields.addView(braveEdit);
 
+        // --- Advanced: Custom local-network model download URL ---
+        TextView customModelLbl = new TextView(this);
+        customModelLbl.setText("Advanced: Custom model download URL (allows local/LAN IPs, e.g. http://192.168.1.50:8000/Qwen4-35B-A3B-Heretic-NVFP4; leave blank for Hugging Face. Files are always SHA-256 verified.)");
+        customModelLbl.setTextColor(TEXT_SOFT);
+        customModelLbl.setTextSize(12.5f);
+        customModelLbl.setPadding(0, dp(14), 0, dp(2));
+        fields.addView(customModelLbl);
+
+        EditText customModelEdit = new EditText(this);
+        customModelEdit.setTextColor(Color.WHITE);
+        customModelEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        customModelEdit.setHint("Blank = Hugging Face (default)");
+        customModelEdit.setHintTextColor(TEXT_DIM);
+        customModelEdit.setText(ModelDownloader.customBaseUrl(this));
+        fields.addView(customModelEdit);
+
         // --- Model check, Driver test, Connect, Server, About ---
         TextView modelCheck = new TextView(this);
         modelCheck.setText("Check installed model (sizes at once, then SHA-256 of every file: several minutes)");
@@ -3423,6 +3470,12 @@ public final class ChatActivity extends Activity {
                     return;
                 }
             }
+            String customModelVal = customModelEdit.getText().toString().trim();
+            String customModelErr = ModelDownloader.validateCustomBaseUrl(customModelVal);
+            if (customModelErr != null) {
+                customModelEdit.setError(customModelErr);
+                return;
+            }
 
             int ms = (int) Math.round(seconds * 1000);
             int chosenExpBits = expValues[expSpinner.getSelectedItemPosition()];
@@ -3494,10 +3547,12 @@ public final class ChatActivity extends Activity {
                 EngineSetup.invalidateGpuCheck(this);
             }
 
+            ModelDownloader.setCustomBaseUrl(this, customModelVal);
             String braveEntered = braveEdit.getText().toString().trim();
             if (!braveEntered.isEmpty()) {
                 SecurePrefs.putSecret(this, SecurePrefs.KEY_BRAVE_API, braveEntered);
             }
+            if (messages.getChildCount() == 0) refreshModelCheck();
 
             voice.silenceMillis(ms);
             if (serverBox.isChecked() != ServerMode.on(this)) {
@@ -3524,6 +3579,58 @@ public final class ChatActivity extends Activity {
             dialog.dismiss();
         }));
         dialog.show();
+    }
+
+    private void showCustomModelUrlDialog(Runnable onSaved) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(6));
+
+        TextView desc = new TextView(this);
+        desc.setText("Serve your model folder on your local network (for example:\n"
+                + "python3 -m http.server 8000 --directory /path/to/model)\n"
+                + "and enter its base URL below (local IPs and http:// are allowed). "
+                + "Every file is still verified against its pinned SHA-256 checksum.");
+        desc.setTextColor(TEXT_SOFT);
+        desc.setTextSize(12.5f);
+        box.addView(desc);
+
+        EditText urlEdit = new EditText(this);
+        urlEdit.setTextColor(Color.WHITE);
+        urlEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlEdit.setHint("http://192.168.1.50:8000");
+        urlEdit.setHintTextColor(TEXT_DIM);
+        urlEdit.setText(ModelDownloader.customBaseUrl(this));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        box.addView(urlEdit, lp);
+
+        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Custom model download URL")
+                .setView(box)
+                .setNeutralButton("Use Hugging Face", (dlg, w) -> {
+                    ModelDownloader.setCustomBaseUrl(this, "");
+                    Toast.makeText(this, "Download source reset to Hugging Face", Toast.LENGTH_SHORT).show();
+                    if (onSaved != null) onSaved.run();
+                })
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null)
+                .create();
+        d.setOnShowListener(dlg -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String raw = urlEdit.getText().toString().trim();
+            String err = ModelDownloader.validateCustomBaseUrl(raw);
+            if (err != null) {
+                urlEdit.setError(err);
+                return;
+            }
+            ModelDownloader.setCustomBaseUrl(this, raw);
+            Toast.makeText(this, raw.isEmpty() ? "Download source set to Hugging Face"
+                    : "Download source set to " + ModelDownloader.normalizeBaseUrl(raw), Toast.LENGTH_LONG).show();
+            d.dismiss();
+            if (onSaved != null) onSaved.run();
+        }));
+        d.show();
     }
 
     private void buildDraftHeadFromSettings() {

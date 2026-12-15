@@ -85,6 +85,42 @@ public final class ManifestSchemaTest {
             sum += f.size;
         }
         check(sum == shipped.totalBytes, "totalBytes matches sum");
-        System.out.println("ManifestSchemaTest: ok (schema 1, schema 2, validation, and shipped Heretic manifest verified)");
+
+        // 5. Custom local-network / LAN download URL validation and resolution
+        String[] allowedCustom = {
+                "",
+                "http://192.168.1.50:8000",
+                "http://192.168.1.50:8000/Qwen4-35B-A3B-Heretic-NVFP4/",
+                "http://10.0.0.5:8080/models",
+                "http://172.16.0.10/qwen4",
+                "http://100.64.1.2:9000/qwen4",
+                "http://127.0.0.1:8000",
+                "http://[::1]:8000/model",
+                "https://nas.local/models/heretic"
+        };
+        for (String u : allowedCustom) {
+            check(ModelDownloader.validateCustomBaseUrl(u) == null,
+                    "Expected valid custom base URL: " + u + " got " + ModelDownloader.validateCustomBaseUrl(u));
+        }
+        String[] badCustom = {
+                "file:///etc/passwd",
+                "ftp://192.168.1.50/model",
+                "http://user:pass@192.168.1.50:8000/model",
+                "http://192.168.1.50:8000/model?token=1",
+                "http://192.168.1.50:8000/model#frag",
+                "http://192.168.1.50:8000/bad path"
+        };
+        for (String u : badCustom) {
+            check(ModelDownloader.validateCustomBaseUrl(u) != null, "Expected invalid custom base URL: " + u);
+        }
+
+        ModelDownloader.ManifestFile nested = new ModelDownloader.ManifestFile("tokenizer-compat/tokenizer.json", 10, "a".repeat(64));
+        check("http://192.168.1.50:8000/qwen4/tokenizer-compat/tokenizer.json".equals(
+                ModelDownloader.resolveFileUrl(shipped, nested, "http://192.168.1.50:8000/qwen4///")),
+                "custom URL resolution failed");
+        check(shipped.fileUrl(nested).equals(ModelDownloader.resolveFileUrl(shipped, nested, "")),
+                "blank custom URL must fall back to Hugging Face");
+
+        System.out.println("ManifestSchemaTest: ok (schema 1, schema 2, validation, custom LAN URL, and shipped Heretic manifest verified)");
     }
 }
