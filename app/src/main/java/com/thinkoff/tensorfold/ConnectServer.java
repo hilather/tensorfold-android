@@ -225,43 +225,51 @@ final class ConnectServer {
         final String effFinal = reasoningEffort;
         final double dryMultFinal = dryMultiplier;
         final int dryAllowFinal = dryAllowedLength;
-        boolean ran = EngineBridge.tryGenerate(model, sent.toString(),
-                () -> EngineSetup.apply(app, EngineSetup.fastModeOn(app), replyTokens, effFinal, dryMultFinal, dryAllowFinal), delta -> {
-            if (gone.get()) return;
-            String full = new String(delta, StandardCharsets.UTF_8);
-            rawText.setLength(0);
-            rawText.append(full);
-            if (pieces[0]++ == 0) firstPieceNs[0] = System.nanoTime();
-            if (stream) {
-                ThinkParser.State st = ThinkParser.parse(full);
-                String rPiece = st.thinking.startsWith(sentReasoning.toString())
-                        ? st.thinking.substring(sentReasoning.length()) : "";
-                String cPiece = st.answer.startsWith(sentContent.toString())
-                        ? st.answer.substring(sentContent.length()) : "";
-                if (!rPiece.isEmpty()) {
-                    sentReasoning.append(rPiece);
-                    try {
-                        out.write(ConnectHttp.event(reasoningChunk(id, created, rPiece)));
-                        out.flush();
-                    } catch (IOException e) {
-                        gone.set(true);
-                        EngineBridge.stop();
-                        return;
+        Pace.Monitor paceMonitor = new Pace.Monitor(app, EngineSetup.paceMode(app), EngineSetup.paceFixedTps(app), null);
+        paceMonitor.start();
+        boolean ran;
+        try {
+            ran = EngineBridge.tryGenerate(model, sent.toString(),
+                    () -> EngineSetup.apply(app, EngineSetup.fastModeOn(app), replyTokens, effFinal, dryMultFinal, dryAllowFinal), delta -> {
+                if (gone.get()) return;
+                paceMonitor.observeStats(EngineBridge.readStats());
+                String full = new String(delta, StandardCharsets.UTF_8);
+                rawText.setLength(0);
+                rawText.append(full);
+                if (pieces[0]++ == 0) firstPieceNs[0] = System.nanoTime();
+                if (stream) {
+                    ThinkParser.State st = ThinkParser.parse(full);
+                    String rPiece = st.thinking.startsWith(sentReasoning.toString())
+                            ? st.thinking.substring(sentReasoning.length()) : "";
+                    String cPiece = st.answer.startsWith(sentContent.toString())
+                            ? st.answer.substring(sentContent.length()) : "";
+                    if (!rPiece.isEmpty()) {
+                        sentReasoning.append(rPiece);
+                        try {
+                            out.write(ConnectHttp.event(reasoningChunk(id, created, rPiece)));
+                            out.flush();
+                        } catch (IOException e) {
+                            gone.set(true);
+                            EngineBridge.stop();
+                            return;
+                        }
+                    }
+                    if (!cPiece.isEmpty()) {
+                        sentContent.append(cPiece);
+                        try {
+                            out.write(ConnectHttp.event(chunk(id, created, cPiece, null)));
+                            out.flush();
+                        } catch (IOException e) {
+                            gone.set(true);
+                            EngineBridge.stop();
+                            return;
+                        }
                     }
                 }
-                if (!cPiece.isEmpty()) {
-                    sentContent.append(cPiece);
-                    try {
-                        out.write(ConnectHttp.event(chunk(id, created, cPiece, null)));
-                        out.flush();
-                    } catch (IOException e) {
-                        gone.set(true);
-                        EngineBridge.stop();
-                        return;
-                    }
-                }
-            }
-        });
+            });
+        } finally {
+            paceMonitor.stop();
+        }
         if (!ran) {
             String message = "The model is answering another question. Try again in a moment.";
             if (stream) {

@@ -159,10 +159,17 @@ public final class ChatActivity extends Activity {
                 + "Android: " + android.os.Build.VERSION.RELEASE + " (SDK " + android.os.Build.VERSION.SDK_INT + ")\n"
                 + "Chip: " + socName() + "\n"
                 + "GPU: " + GpuInfo.describe() + "\n"
-                + "Mode: " + (fastModeOn() ? "Fast" : "Exact") + "\n"
+                + "Mode: " + EngineSetup.expertBits(this) + "-bit experts, prompt " + EngineSetup.promptDevice(this)
+                + (EngineSetup.effectiveNpuPrefill(this) ? " (NPU)" : " (GPU)")
+                + ", drafting " + EngineSetup.drafter(this)
+                + ", pace " + EngineSetup.paceMode(this)
+                + (Pace.MODE_FIXED.equals(EngineSetup.paceMode(this)) ? (" " + EngineSetup.paceFixedTps(this) + " tok/s") : "")
+                + ", pin " + (EngineSetup.pinEnabled(this) ? (EngineSetup.pinPct(this) + "%") : "off") + "\n"
                 + "Web lookups: " + (WebTools.enabled(this) ? WebTools.providerDisplayName(WebTools.provider(this)) : "off")
                 + " (max chars " + WebTools.maxFetchChars(this) + ")\n"
                 + "DRY: " + (EngineSetup.dryEnabled(this) ? (EngineSetup.dryMultiplier(this) + " / len " + EngineSetup.dryAllowedLength(this)) : "off") + "\n"
+                + PerfStats.formatDiagnostics(lastPerfStats, Pace.batteryTempC(this),
+                        Pace.currentThermalLabel(this), Pace.isThermalAvailable(this)) + "\n"
                 + "GPU self-check: " + verdict
                 + (getPreferences(0).getBoolean(GPU_CHECK_OVERRIDE, false) ? " (Try anyway on)" : "") + "\n"
                 + "Self-check answer (expected to contain Helsinki): " + answer + "\n";
@@ -528,7 +535,44 @@ public final class ChatActivity extends Activity {
     private TextView searchConfirmText;
     private TextView searchConfirmSendBtn;
     private TextView searchConfirmSkipBtn;
+    private TextView speedReadoutView;
+    private volatile PerfStats.Snapshot lastPerfStats = PerfStats.Snapshot.EMPTY;
+    private volatile Pace.Monitor activePaceMonitor;
+    private volatile boolean stoppedTooHot = false;
     private volatile java.util.concurrent.CountDownLatch activeConfirmLatch;
+
+    private final Runnable speedTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!busy || destroyed) return;
+            PerfStats.Snapshot snap = EngineBridge.readStats();
+            lastPerfStats = snap;
+            Pace.Monitor pm = activePaceMonitor;
+            if (pm != null) pm.observeStats(snap);
+            updateSpeedReadout(snap);
+            uiHandler.postDelayed(this, 1000);
+        }
+    };
+
+    private void updateSpeedReadout(PerfStats.Snapshot snap) {
+        if (speedReadoutView == null) return;
+        if (!EngineSetup.showSpeedDetails(this)) {
+            speedReadoutView.setVisibility(View.GONE);
+            return;
+        }
+        String line = PerfStats.formatReadout(
+                snap,
+                Pace.batteryTempC(this),
+                Pace.currentThermalLabel(this),
+                Pace.isThermalAvailable(this),
+                EngineSetup.pinEnabled(this));
+        if (line.isEmpty()) {
+            speedReadoutView.setVisibility(View.GONE);
+        } else {
+            speedReadoutView.setText(line);
+            speedReadoutView.setVisibility(View.VISIBLE);
+        }
+    }
 
     private LinearLayout composerBox;
     private EditText input;
@@ -963,6 +1007,18 @@ public final class ChatActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         wrapper.addView(row, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Thin Section 5b speed & cache readout line beneath status line (hidden when "Show speed details" is off)
+        speedReadoutView = new TextView(this);
+        speedReadoutView.setTextSize(10.5f);
+        speedReadoutView.setTypeface(Typeface.MONOSPACE);
+        speedReadoutView.setTextColor(TEXT_DIM);
+        speedReadoutView.setBackgroundColor(0xD1111119);
+        speedReadoutView.setPadding(dp(27), 0, dp(12), dp(5));
+        speedReadoutView.setMaxLines(2);
+        speedReadoutView.setVisibility(View.GONE);
+        wrapper.addView(speedReadoutView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // Inline follow-up web search confirmation bar (shown in tainted turns before sending a search query)
@@ -2480,37 +2536,58 @@ public final class ChatActivity extends Activity {
                         return;
                     }
                 }
-                EngineBridge.generate(modelPath, formatted, () -> applyEngineEnv(fastModeOn()), delta -> onUi(() -> {
-                    if (epoch != turn) return;
-                    if (firstTokenNano == 0) {
-                        firstTokenNano = System.nanoTime();
-                        modelLoadedOnce = true;
-                        uiHandler.removeCallbacks(elapsedTicker);
-                        reply.body.setTextColor(TEXT_SOFT);
-                        reply.body.setTypeface(null, Typeface.NORMAL);
-                    }
-                    count[0]++;
-                    String text = new String(delta, StandardCharsets.UTF_8);
-                    answer.setLength(0);
-                    answer.append(text);
+                stoppedTooHot = false;
+                Pace.Monitor paceMon = new Pace.Monitor(ChatActivity.this,
+                        EngineSetup.paceMode(ChatActivity.this),
+                        EngineSetup.paceFixedTps(ChatActivity.this),
+                        () -> {
+                            stoppedTooHot = true;
+                            setStatus(Pace.PAUSED_TOO_HOT, DOT_ERROR, false);
+                        });
+                activePaceMonitor = paceMon;
+                paceMon.start();
+                uiHandler.removeCallbacks(speedTicker);
+                uiHandler.postDelayed(speedTicker, 1000);
+                try {
+                    EngineBridge.generate(modelPath, formatted, () -> applyEngineEnv(fastModeOn()), delta -> onUi(() -> {
+                        if (epoch != turn) return;
+                        if (firstTokenNano == 0) {
+                            firstTokenNano = System.nanoTime();
+                            modelLoadedOnce = true;
+                            uiHandler.removeCallbacks(elapsedTicker);
+                            reply.body.setTextColor(TEXT_SOFT);
+                            reply.body.setTypeface(null, Typeface.NORMAL);
+                        }
+                        count[0]++;
+                        String text = new String(delta, StandardCharsets.UTF_8);
+                        answer.setLength(0);
+                        answer.append(text);
 
-                    ThinkParser.State ts = ThinkParser.parse(text);
-                    if (ts.hasThink) {
-                        reply.setThinking(ts.thinking, ts.thinkTokens);
-                    }
-                    if (ts.inThink) {
-                        reply.body.setText("…");
-                        setStatus("Thinking… " + ts.thinkTokens + " tokens", MAGENTA, true);
-                    } else {
-                        String shown = tools ? AgentTools.visible(ts.answer) : ts.answer;
-                        reply.body.setText(shown.isEmpty() && tools ? "…" : styled(shown));
-                        voice.generationText(shown);
-                        double secs = (System.nanoTime() - firstTokenNano) / 1e9;
-                        double tps = secs > 0.05 ? Math.max(0, count[0] - 1) / secs : 0;
-                        setStatus(String.format("Generating · %d tok · %.1f tok/s", count[0], tps), MAGENTA, true);
-                    }
-                    scrollToBottom(false);
-                }));
+                        ThinkParser.State ts = ThinkParser.parse(text);
+                        if (ts.hasThink) {
+                            reply.setThinking(ts.thinking, ts.thinkTokens);
+                        }
+                        if (ts.inThink) {
+                            reply.body.setText("…");
+                            setStatus("Thinking… " + ts.thinkTokens + " tokens", MAGENTA, true);
+                        } else {
+                            String shown = tools ? AgentTools.visible(ts.answer) : ts.answer;
+                            reply.body.setText(shown.isEmpty() && tools ? "…" : styled(shown));
+                            voice.generationText(shown);
+                            double secs = (System.nanoTime() - firstTokenNano) / 1e9;
+                            double tps = secs > 0.05 ? Math.max(0, count[0] - 1) / secs : 0;
+                            setStatus(String.format("Generating · %d tok · %.1f tok/s", count[0], tps), MAGENTA, true);
+                        }
+                        scrollToBottom(false);
+                    }));
+                } finally {
+                    uiHandler.removeCallbacks(speedTicker);
+                    paceMon.stop();
+                    activePaceMonitor = null;
+                    PerfStats.Snapshot finalSnap = EngineBridge.readStats();
+                    lastPerfStats = finalSnap;
+                    onUi(() -> updateSpeedReadout(finalSnap));
+                }
 
                 success[0] = true;
             } catch (Throwable e) {
@@ -2557,7 +2634,7 @@ public final class ChatActivity extends Activity {
                 return;
             }
 
-            final AgentTools.Parsed parsed = tools && !stoppedByUser ? AgentTools.parse(answerOnly) : null;
+            final AgentTools.Parsed parsed = tools && !stoppedByUser && !stoppedTooHot ? AgentTools.parse(answerOnly) : null;
             if (parsed != null && !parsed.calls.isEmpty()) {
                 // Execute tool calls OFF the UI thread!
                 final int maxDepth = webOn ? 3 : 2;
@@ -2636,8 +2713,12 @@ public final class ChatActivity extends Activity {
                 reply.spinner.setVisibility(View.GONE);
                 double secs = firstTokenNano == 0 ? 0 : (System.nanoTime() - firstTokenNano) / 1e9;
                 double tps = secs > 0 ? Math.max(0, count[0] - 1) / secs : 0;
-                setStatus(String.format("%d tokens · %.2f tok/s decode · PSS %d MB",
-                        count[0], tps, Debug.getPss() / 1024), DOT_READY, false);
+                if (stoppedTooHot) {
+                    setStatus(Pace.PAUSED_TOO_HOT, DOT_ERROR, false);
+                } else {
+                    setStatus(String.format("%d tokens · %.2f tok/s decode · PSS %d MB",
+                            count[0], tps, Debug.getPss() / 1024), DOT_READY, false);
+                }
 
                 if (ts.hasThink) reply.setThinking(thinkingText, thinkTokens);
                 String display = tools ? AgentTools.visible(answerOnly) : answerOnly;
@@ -2839,36 +2920,228 @@ public final class ChatActivity extends Activity {
         for (int i = 0; i < effortValues.length; i++) if (effortValues[i].equals(curDefEff)) effortSpinner.setSelection(i);
         fields.addView(effortSpinner);
 
-        // --- Fast Mode & Cache ---
-        android.widget.CheckBox fastBox = new android.widget.CheckBox(this);
-        fastBox.setText("Fast Mode (2-bit experts, and the prompt read on the NPU on Snapdragon phones: faster, less exact)");
-        fastBox.setTextColor(LAVENDER);
-        fastBox.setTextSize(13.5f);
-        fastBox.setChecked(fastModeOn());
-        fastBox.setPadding(0, dp(14), 0, dp(4));
-        fields.addView(fastBox);
+        // --- Section 5: Performance & Heat ---
+        TextView perfHdr = new TextView(this);
+        perfHdr.setText("Performance & heat");
+        perfHdr.setTextColor(MAGENTA);
+        perfHdr.setTextSize(14);
+        perfHdr.setTypeface(null, Typeface.BOLD);
+        perfHdr.setPadding(0, dp(14), 0, dp(4));
+        fields.addView(perfHdr);
+
+        // 5b: Speed & cache readout
+        android.widget.CheckBox speedBox = new android.widget.CheckBox(this);
+        speedBox.setText("Show speed details (live tok/s, draft %, cache %, prompt speed, temperature)");
+        speedBox.setTextColor(LAVENDER);
+        speedBox.setTextSize(13.5f);
+        speedBox.setChecked(EngineSetup.showSpeedDetails(this));
+        speedBox.setPadding(0, dp(4), 0, dp(4));
+        fields.addView(speedBox);
+
+        // 5a: Pace cap (Off / Auto / Fixed 4..15 tok/s)
+        TextView paceLbl = new TextView(this);
+        paceLbl.setText("Pace cap (steady speed; Auto slows at moderate/severe heat, pauses at critical)");
+        paceLbl.setTextColor(TEXT_SOFT);
+        paceLbl.setTextSize(12.5f);
+        paceLbl.setPadding(0, dp(8), 0, dp(2));
+        fields.addView(paceLbl);
+
+        final String[] paceValues = {Pace.MODE_AUTO, Pace.MODE_OFF, Pace.MODE_FIXED};
+        final String[] paceNames = {"Auto (default)", "Off (full speed)", "Fixed tok/s"};
+        android.widget.Spinner paceSpinner = new android.widget.Spinner(this);
+        paceSpinner.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, paceNames));
+        String curPace = EngineSetup.paceMode(this);
+        for (int i = 0; i < paceValues.length; i++) if (paceValues[i].equals(curPace)) paceSpinner.setSelection(i);
+        fields.addView(paceSpinner);
+
+        final int curFixedTps = EngineSetup.paceFixedTps(this);
+        LinearLayout paceFixedRow = new LinearLayout(this);
+        paceFixedRow.setOrientation(LinearLayout.VERTICAL);
+        paceFixedRow.setVisibility(Pace.MODE_FIXED.equals(curPace) ? View.VISIBLE : View.GONE);
+        TextView paceFixedLbl = new TextView(this);
+        paceFixedLbl.setText("Fixed pace target: " + curFixedTps + " tok/s (4–15)");
+        paceFixedLbl.setTextColor(TEXT_SOFT);
+        paceFixedLbl.setTextSize(12);
+        paceFixedRow.addView(paceFixedLbl);
+        android.widget.SeekBar paceSeek = new android.widget.SeekBar(this);
+        paceSeek.setMax(Pace.MAX_FIXED_TPS - Pace.MIN_FIXED_TPS);
+        paceSeek.setProgress(curFixedTps - Pace.MIN_FIXED_TPS);
+        paceSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean user) {
+                paceFixedLbl.setText("Fixed pace target: " + (Pace.MIN_FIXED_TPS + p) + " tok/s (4–15)");
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}
+        });
+        paceFixedRow.addView(paceSeek);
+        fields.addView(paceFixedRow);
+        paceSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) {
+                paceFixedRow.setVisibility(Pace.MODE_FIXED.equals(paceValues[pos]) ? View.VISIBLE : View.GONE);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
+
+        // 5c: Drafting (Built-in / Off, or Build draft head if sidecar missing)
+        TextView draftLbl = new TextView(this);
+        draftLbl.setText("Drafting (two tokens per pass; identical greedy output)");
+        draftLbl.setTextColor(TEXT_SOFT);
+        draftLbl.setTextSize(12.5f);
+        draftLbl.setPadding(0, dp(10), 0, dp(2));
+        fields.addView(draftLbl);
+
+        final boolean hasDraftFile = EngineSetup.draftHeadPresent(this);
+        final String[] draftValues = {EngineSetup.DRAFTER_BUILTIN, EngineSetup.DRAFTER_NONE};
+        final String[] draftNames = {"Built-in draft head (default)", "Off"};
+        android.widget.Spinner draftSpinner = new android.widget.Spinner(this);
+        draftSpinner.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, draftNames));
+        String curDrafter = EngineSetup.drafter(this);
+        for (int i = 0; i < draftValues.length; i++) if (draftValues[i].equals(curDrafter)) draftSpinner.setSelection(i);
+        if (hasDraftFile) {
+            fields.addView(draftSpinner);
+        } else {
+            TextView buildDraftBtn = new TextView(this);
+            buildDraftBtn.setText("Build draft head (0.45 GB, a few minutes)");
+            buildDraftBtn.setTextColor(MAGENTA);
+            buildDraftBtn.setTextSize(13.5f);
+            buildDraftBtn.setPadding(0, dp(4), 0, dp(4));
+            buildDraftBtn.setTag("build_draft_head");
+            fields.addView(buildDraftBtn);
+        }
+
+        // 5d: Expert precision (4-bit / 2-bit) & Prompt reading device (Auto / GPU / NPU) + Fast mode preset
+        TextView expLbl = new TextView(this);
+        expLbl.setText("Expert precision (4-bit recommended for research quality; 2-bit is faster, less exact)");
+        expLbl.setTextColor(TEXT_SOFT);
+        expLbl.setTextSize(12.5f);
+        expLbl.setPadding(0, dp(10), 0, dp(2));
+        fields.addView(expLbl);
+
+        final int[] expValues = {4, 2};
+        final String[] expNames = {"4-bit experts (default)", "2-bit experts (faster)"};
+        android.widget.Spinner expSpinner = new android.widget.Spinner(this);
+        expSpinner.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, expNames));
+        expSpinner.setSelection(EngineSetup.expertBits(this) == 2 ? 1 : 0);
+        fields.addView(expSpinner);
+
+        final boolean npuAvail = EngineSetup.npuSupported(this);
+        final String[] promptValues = npuAvail
+                ? new String[]{EngineSetup.PROMPT_AUTO, EngineSetup.PROMPT_GPU, EngineSetup.PROMPT_NPU}
+                : new String[]{EngineSetup.PROMPT_AUTO, EngineSetup.PROMPT_GPU};
+        final String[] promptNames = npuAvail
+                ? new String[]{"Auto (default)", "GPU (Vulkan)", "NPU (Hexagon v81)"}
+                : new String[]{"Auto (GPU)", "GPU (Vulkan)"};
+
+        TextView promptDevLbl = new TextView(this);
+        promptDevLbl.setText("Prompt reading" + (npuAvail ? " (writing replies always runs on GPU)" : " (GPU only on this phone)"));
+        promptDevLbl.setTextColor(TEXT_SOFT);
+        promptDevLbl.setTextSize(12.5f);
+        promptDevLbl.setPadding(0, dp(8), 0, dp(2));
+        fields.addView(promptDevLbl);
+
+        android.widget.Spinner promptDevSpinner = new android.widget.Spinner(this);
+        promptDevSpinner.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, promptNames));
+        String curPromptDev = EngineSetup.promptDevice(this);
+        for (int i = 0; i < promptValues.length; i++) if (promptValues[i].equals(curPromptDev)) promptDevSpinner.setSelection(i);
+        fields.addView(promptDevSpinner);
+
+        TextView fastPresetBtn = new TextView(this);
+        fastPresetBtn.setText("Apply Fast mode preset (2-bit experts" + (npuAvail ? " + NPU prompt reading)" : ")"));
+        fastPresetBtn.setTextColor(LAVENDER);
+        fastPresetBtn.setTextSize(12.5f);
+        fastPresetBtn.setTypeface(null, Typeface.BOLD);
+        fastPresetBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        fastPresetBtn.setBackground(rounded(SURFACE_RAISED, 12, BORDER, 1));
+        LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fpLp.topMargin = dp(6);
+        fields.addView(fastPresetBtn, fpLp);
 
         android.widget.CheckBox packBox = new android.widget.CheckBox(this);
-        packBox.setText("Packed experts for Fast Mode (faster reading and writing; a 10.4 GB file next to the model, "
-                + "built once when the phone has 12 GB free; turning this off deletes it)");
+        packBox.setText("Packed experts for 2-bit mode (10.4 GB file next to model, needs 12 GB free; turning off deletes it)");
         packBox.setTextColor(LAVENDER);
-        packBox.setTextSize(13.5f);
+        packBox.setTextSize(13f);
         packBox.setChecked(EngineSetup.packOn(this));
-        packBox.setPadding(0, dp(4), 0, dp(4));
+        packBox.setEnabled(EngineSetup.expertBits(this) == 2);
+        packBox.setPadding(0, dp(6), 0, dp(4));
         fields.addView(packBox);
+        expSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) {
+                packBox.setEnabled(expValues[pos] == 2);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
+        fastPresetBtn.setOnClickListener(v -> {
+            expSpinner.setSelection(1);
+            if (npuAvail) promptDevSpinner.setSelection(2);
+            packBox.setEnabled(true);
+            Toast.makeText(this, "Fast mode preset selected — tap Save to apply", Toast.LENGTH_SHORT).show();
+        });
 
-        TextView cacheLabel = new TextView(this);
-        cacheLabel.setText("Expert cache MB (0 = auto; try 512-1280 on 8 GB phones)");
-        cacheLabel.setTextColor(LAVENDER);
-        cacheLabel.setTextSize(13);
-        cacheLabel.setPadding(0, dp(10), 0, 0);
-        fields.addView(cacheLabel);
+        // 5e: Expert cache slider (Auto / 256..safeMax) + Pinning
+        final long[] memInfo = EngineSetup.readMemInfoMb();
+        final boolean curNpuEff = EngineSetup.effectiveNpuPrefill(this);
+        final int autoCacheVal = EngineSetup.autoCacheMb(memInfo[1], memInfo[0], true, curNpuEff);
+        final int safeMaxCache = Math.max(EngineSetup.MIN_CACHE_MB, EngineSetup.safeMaxCacheMb(memInfo[1], memInfo[0], 0, curNpuEff));
+        final int curCachePref = EngineSetup.cacheMbPref(this);
 
-        EditText cacheEdit = new EditText(this);
-        cacheEdit.setTextColor(Color.WHITE);
-        cacheEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
-        cacheEdit.setText(String.valueOf(prefs.getInt("expert_cache_mb", 0)));
-        fields.addView(cacheEdit);
+        android.widget.CheckBox cacheAutoBox = new android.widget.CheckBox(this);
+        cacheAutoBox.setText("Expert cache: Auto (currently " + autoCacheVal + " MB; safe max " + safeMaxCache + " MB)");
+        cacheAutoBox.setTextColor(LAVENDER);
+        cacheAutoBox.setTextSize(13.5f);
+        cacheAutoBox.setChecked(curCachePref == 0);
+        cacheAutoBox.setPadding(0, dp(10), 0, dp(2));
+        fields.addView(cacheAutoBox);
+
+        final int initSliderVal = curCachePref == 0
+                ? Math.min(autoCacheVal, safeMaxCache)
+                : Math.max(EngineSetup.MIN_CACHE_MB, Math.min(curCachePref, safeMaxCache));
+        TextView cacheSliderLbl = new TextView(this);
+        cacheSliderLbl.setText("Manual expert cache: " + initSliderVal + " MB (256–" + safeMaxCache + " MB)");
+        cacheSliderLbl.setTextColor(TEXT_SOFT);
+        cacheSliderLbl.setTextSize(12);
+        cacheSliderLbl.setVisibility(curCachePref == 0 ? View.GONE : View.VISIBLE);
+        fields.addView(cacheSliderLbl);
+
+        final int sliderSteps = Math.max(1, (safeMaxCache - EngineSetup.MIN_CACHE_MB) / 64);
+        android.widget.SeekBar cacheSeek = new android.widget.SeekBar(this);
+        cacheSeek.setMax(sliderSteps);
+        cacheSeek.setProgress(Math.min(sliderSteps, Math.max(0, (initSliderVal - EngineSetup.MIN_CACHE_MB) / 64)));
+        cacheSeek.setVisibility(curCachePref == 0 ? View.GONE : View.VISIBLE);
+        cacheSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean user) {
+                int mb = Math.min(safeMaxCache, EngineSetup.MIN_CACHE_MB + p * 64);
+                cacheSliderLbl.setText("Manual expert cache: " + mb + " MB (256–" + safeMaxCache + " MB)");
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}
+        });
+        fields.addView(cacheSeek);
+        cacheAutoBox.setOnCheckedChangeListener((cb, isAuto) -> {
+            cacheSliderLbl.setVisibility(isAuto ? View.GONE : View.VISIBLE);
+            cacheSeek.setVisibility(isAuto ? View.GONE : View.VISIBLE);
+        });
+
+        android.widget.CheckBox pinBox = new android.widget.CheckBox(this);
+        pinBox.setText("Keep the most-used experts loaded (pins hot experts from expert_heat.bin; off by default)");
+        pinBox.setTextColor(LAVENDER);
+        pinBox.setTextSize(13f);
+        pinBox.setChecked(EngineSetup.pinEnabled(this));
+        pinBox.setPadding(0, dp(8), 0, dp(2));
+        fields.addView(pinBox);
+
+        TextView pinPctLbl = new TextView(this);
+        pinPctLbl.setText("Pinned cache share % (0–80, default 50)");
+        pinPctLbl.setTextColor(TEXT_SOFT);
+        pinPctLbl.setTextSize(12);
+        pinPctLbl.setPadding(dp(12), dp(2), 0, 0);
+        fields.addView(pinPctLbl);
+
+        EditText pinPctEdit = new EditText(this);
+        pinPctEdit.setTextColor(Color.WHITE);
+        pinPctEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        pinPctEdit.setText(String.valueOf(EngineSetup.pinPct(this)));
+        fields.addView(pinPctEdit);
 
         // --- DRY repetition sampler ---
         android.widget.CheckBox dryBox = new android.widget.CheckBox(this);
@@ -3072,6 +3345,11 @@ public final class ChatActivity extends Activity {
             dialog.dismiss();
             showAboutDialog();
         });
+        View buildDraftRow = fields.findViewWithTag("build_draft_head");
+        if (buildDraftRow != null) buildDraftRow.setOnClickListener(v -> {
+            dialog.dismiss();
+            buildDraftHeadFromSettings();
+        });
         View driverTestRow = fields.findViewWithTag("driver_test");
         if (driverTestRow != null) driverTestRow.setOnClickListener(v -> {
             dialog.dismiss();
@@ -3089,15 +3367,18 @@ public final class ChatActivity extends Activity {
                 silence.setError("Enter 0.5 to 5.0 seconds");
                 return;
             }
-            int cacheMb;
+            int cacheMb = cacheAutoBox.isChecked()
+                    ? 0
+                    : Math.min(safeMaxCache, EngineSetup.MIN_CACHE_MB + cacheSeek.getProgress() * 64);
+            int pinPct;
             try {
-                cacheMb = Integer.parseInt(cacheEdit.getText().toString().trim());
+                pinPct = Integer.parseInt(pinPctEdit.getText().toString().trim());
             } catch (NumberFormatException e) {
-                cacheEdit.setError("Enter 0 (auto) or 256 to 4608");
+                pinPctEdit.setError("Enter 0 to 80");
                 return;
             }
-            if (cacheMb != 0 && (cacheMb < 256 || cacheMb > 4608)) {
-                cacheEdit.setError("Enter 0 (auto) or 256 to 4608");
+            if (pinPct < 0 || pinPct > EngineSetup.MAX_PIN_PCT) {
+                pinPctEdit.setError("Enter 0 to 80");
                 return;
             }
             double dryMult;
@@ -3144,8 +3425,13 @@ public final class ChatActivity extends Activity {
             }
 
             int ms = (int) Math.round(seconds * 1000);
-            boolean fastMode = fastBox.isChecked();
-            boolean packWas = EngineSetup.packOn(this), pack = packBox.isChecked();
+            int chosenExpBits = expValues[expSpinner.getSelectedItemPosition()];
+            String chosenPromptDev = promptValues[promptDevSpinner.getSelectedItemPosition()];
+            String chosenDrafter = hasDraftFile ? draftValues[draftSpinner.getSelectedItemPosition()] : curDrafter;
+            String chosenPace = paceValues[paceSpinner.getSelectedItemPosition()];
+            int chosenFixedTps = Pace.MIN_FIXED_TPS + paceSeek.getProgress();
+            boolean fastMode = (chosenExpBits == 2);
+            boolean packWas = EngineSetup.packOn(this), pack = fastMode && packBox.isChecked();
             String modelDir = EngineSetup.modelPath(this);
             if (pack && !packWas) {
                 long free = modelDir == null ? 0 : new java.io.File(modelDir).getUsableSpace();
@@ -3163,12 +3449,18 @@ public final class ChatActivity extends Activity {
             android.content.SharedPreferences prev = getPreferences(0);
             boolean prevTools = prev.getBoolean(AgentTools.PREF, true);
             boolean prevWeb = WebTools.enabledPref(this);
+            int prevExpBits = EngineSetup.expertBits(this);
+            String prevPromptDev = EngineSetup.promptDevice(this);
+            boolean placementOrPrecisionChanged = chosenExpBits != prevExpBits || !chosenPromptDev.equals(prevPromptDev);
             boolean chatChanged = (sysEdited && !sysEntered.equals(prev.getString("system_text", currentDefaultSys)))
                     || (!sysEdited && prev.getBoolean("system_text_custom", false))
-                    || fastMode != prev.getBoolean("fast_mode_q2", true)
+                    || placementOrPrecisionChanged
                     || toolsBox.isChecked() != prevTools
                     || webBox.isChecked() != prevWeb;
-            boolean engineEnvChanged = cacheMb != prev.getInt("expert_cache_mb", 0)
+            boolean engineEnvChanged = cacheMb != EngineSetup.cacheMbPref(this)
+                    || !chosenDrafter.equals(EngineSetup.drafter(this))
+                    || pinBox.isChecked() != EngineSetup.pinEnabled(this)
+                    || pinPct != EngineSetup.pinPct(this)
                     || dryBox.isChecked() != EngineSetup.dryEnabled(this)
                     || Math.abs(dryMult - EngineSetup.dryMultiplier(this)) > 1e-4
                     || dryAllowed != EngineSetup.dryAllowedLength(this);
@@ -3178,7 +3470,15 @@ public final class ChatActivity extends Activity {
                     .putString("system_text", sysEntered)
                     .putInt("voice_silence_ms", ms)
                     .putBoolean("fast_mode_q2", fastMode)
-                    .putInt("expert_cache_mb", cacheMb)
+                    .putInt(EngineSetup.PREF_EXPERT_BITS, chosenExpBits)
+                    .putString(EngineSetup.PREF_PROMPT_DEVICE, chosenPromptDev)
+                    .putString(EngineSetup.PREF_DRAFTER, chosenDrafter)
+                    .putBoolean(EngineSetup.PREF_SHOW_SPEED, speedBox.isChecked())
+                    .putString(EngineSetup.PREF_PACE_MODE, chosenPace)
+                    .putInt(EngineSetup.PREF_PACE_FIXED_TPS, chosenFixedTps)
+                    .putInt(EngineSetup.PREF_CACHE_MB, cacheMb)
+                    .putBoolean(EngineSetup.PREF_PIN_ENABLED, pinBox.isChecked())
+                    .putInt(EngineSetup.PREF_PIN_PCT, pinPct)
                     .putString(EngineSetup.PREF_DEFAULT_EFFORT, chosenDefEff)
                     .putBoolean(EngineSetup.PREF_DRY_ENABLED, dryBox.isChecked())
                     .putFloat(EngineSetup.PREF_DRY_MULT, (float) dryMult)
@@ -3190,6 +3490,10 @@ public final class ChatActivity extends Activity {
                     .putString(WebTools.PREF_SEARXNG_URL, searxVal);
             ed.apply();
 
+            if (placementOrPrecisionChanged) {
+                EngineSetup.invalidateGpuCheck(this);
+            }
+
             String braveEntered = braveEdit.getText().toString().trim();
             if (!braveEntered.isEmpty()) {
                 SecurePrefs.putSecret(this, SecurePrefs.KEY_BRAVE_API, braveEntered);
@@ -3200,13 +3504,14 @@ public final class ChatActivity extends Activity {
                 ServerMode.setOn(this, serverBox.isChecked());
                 if (serverBox.isChecked()) showServerInfo();
             }
+            updateSpeedReadout(lastPerfStats);
             if (welcomeSpec != null) welcomeSpec.setText(welcomeSpecText());
             if (engineEnvChanged && !chatChanged) applyEngineEnv(fastMode);
             if (chatChanged) {
                 applyEngineEnv(fastMode);
                 clearChat();
             }
-            setStatus(fastMode ? "Settings saved · Fast Mode" : "Settings saved · Exact Mode", DOT_READY, false);
+            setStatus("Settings saved · " + chosenExpBits + "-bit experts · pace " + chosenPace, DOT_READY, false);
             if (pack != packWas) {
                 getPreferences(0).edit().putBoolean("q2_pack", pack).apply();
                 if (!pack && modelDir != null) {
@@ -3219,6 +3524,43 @@ public final class ChatActivity extends Activity {
             dialog.dismiss();
         }));
         dialog.show();
+    }
+
+    private void buildDraftHeadFromSettings() {
+        java.io.File dir = EngineSetup.modelDir(this);
+        if (dir == null || !dir.isDirectory()) {
+            Toast.makeText(this, "Download the model first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (DraftHeadBuilder.present(dir)) {
+            Toast.makeText(this, "Draft head is already built.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        busy = true;
+        updateActionButton();
+        setStatus("Building draft head (0.45 GB, a few minutes)…", MAGENTA, true);
+        worker.execute(() -> {
+            boolean ok = false;
+            try {
+                String srcName = dir.getName();
+                try {
+                    ModelDownloader.Manifest mf = ModelDownloader.loadManifest(ChatActivity.this);
+                    srcName = mf.repo.substring(mf.repo.lastIndexOf('/') + 1);
+                } catch (Exception ignored) {}
+                ok = DraftHeadBuilder.build(dir, srcName, (done, total) -> {
+                    int pct = total > 0 ? (int) (100L * done / total) : 0;
+                    onUi(() -> setStatus("Building draft head… " + pct + "%", MAGENTA, true));
+                    return !destroyed;
+                });
+            } catch (Exception ignored) {}
+            final boolean built = ok;
+            onUi(() -> {
+                busy = false;
+                updateActionButton();
+                setStatus(built ? "Draft head built" : "Could not build draft head", built ? DOT_READY : DOT_ERROR, false);
+                Toast.makeText(this, built ? "Draft head ready (two tokens per pass)." : "Draft head build failed.", Toast.LENGTH_LONG).show();
+            });
+        });
     }
 
     @Override
@@ -3246,6 +3588,9 @@ public final class ChatActivity extends Activity {
     public void onDestroy() {
         destroyed = true;
         uiHandler.removeCallbacks(elapsedTicker);
+        uiHandler.removeCallbacks(speedTicker);
+        Pace.Monitor pm = activePaceMonitor;
+        if (pm != null) pm.stop();
         DownloadService.ui = null;
         WebTools.cancelActive();
         java.util.concurrent.CountDownLatch l = activeConfirmLatch;
