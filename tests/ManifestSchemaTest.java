@@ -121,6 +121,27 @@ public final class ManifestSchemaTest {
         check(shipped.fileUrl(nested).equals(ModelDownloader.resolveFileUrl(shipped, nested, "")),
                 "blank custom URL must fall back to Hugging Face");
 
-        System.out.println("ManifestSchemaTest: ok (schema 1, schema 2, validation, custom LAN URL, and shipped Heretic manifest verified)");
+        // 6. Redirect-hop security checks for both custom LAN sources and Hugging Face
+        java.net.URL lanInit = new java.net.URL("http://192.168.1.50:8000/qwen4/config.json");
+        check(ModelDownloader.validateRedirectHop(lanInit, new java.net.URL("http://192.168.1.50:8000/v2/config.json"), 1, true) == null,
+                "same-origin LAN redirect should pass");
+        check(ModelDownloader.validateRedirectHop(lanInit, new java.net.URL("http://192.168.1.50:8765/admin"), 1, true) != null,
+                "cross-port LAN redirect must be refused");
+        check(ModelDownloader.validateRedirectHop(lanInit, new java.net.URL("http://169.254.169.254/latest"), 1, true) != null,
+                "cross-host LAN redirect must be refused");
+        check(ModelDownloader.validateRedirectHop(lanInit, new java.net.URL("file:///etc/passwd"), 1, true) != null,
+                "file:// redirect must be refused");
+        check(ModelDownloader.validateRedirectHop(lanInit, new java.net.URL("http://u:p@192.168.1.50:8000/a"), 1, true) != null,
+                "credentialed redirect must be refused");
+        java.net.URL httpsMirror = new java.net.URL("https://nas.local/qwen4/config.json");
+        check(ModelDownloader.validateRedirectHop(httpsMirror, new java.net.URL("http://nas.local/qwen4/config.json"), 1, true) != null,
+                "HTTPS->HTTP downgrade on custom source must be refused");
+        java.net.URL hfInit = new java.net.URL("https://huggingface.co/yanauto/Qwen4/resolve/abc/config.json");
+        check(ModelDownloader.validateRedirectHop(hfInit, new java.net.URL("https://cdn-lfs.hf.co/blob"), 1, false) == null,
+                "HF HTTPS CDN redirect should pass");
+        check(ModelDownloader.validateRedirectHop(hfInit, new java.net.URL("http://cdn-lfs.hf.co/blob"), 1, false) != null,
+                "HF non-HTTPS redirect must be refused");
+
+        System.out.println("ManifestSchemaTest: ok (schema 1, schema 2, validation, custom LAN URL & redirects, and shipped Heretic manifest verified)");
     }
 }

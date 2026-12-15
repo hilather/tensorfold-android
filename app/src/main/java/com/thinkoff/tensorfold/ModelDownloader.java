@@ -450,7 +450,7 @@ final class ModelDownloader {
 
                 File part = new File(destDir, f.path + ".part");
                 File partMeta = new File(destDir, f.path + ".part.meta");
-                String expectedMeta = f.sha256 + "\n" + manifest.fileUrl(f);
+                String expectedMeta = f.sha256 + "\n" + resolveFileUrl(manifest, f, customBaseUrl(appContext));
                 if (part.isFile()) {
                     boolean stale = part.length() > f.size;
                     if (!stale && partMeta.isFile()) {
@@ -612,6 +612,15 @@ final class ModelDownloader {
                 throw new IOException("HTTP " + code + " for " + f.path);
             }
 
+            long contentLen = conn.getContentLengthLong();
+            if (contentLen > 0) {
+                long expectedTransfer = append ? (f.size - existing) : f.size;
+                if (contentLen != expectedTransfer) {
+                    throw new IOException("Unexpected Content-Length for " + f.path
+                            + " (" + formatBytes(contentLen) + ", expected " + formatBytes(expectedTransfer) + ")");
+                }
+            }
+
             long written = existing;
             long lastReportMs = System.currentTimeMillis();
             long lastReportBytes = written;
@@ -622,6 +631,10 @@ final class ModelDownloader {
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     if (cancelled.get()) return;
+                    if (written + n > f.size) {
+                        throw new IOException("Download exceeded expected size for " + f.path
+                                + " (expected " + formatBytes(f.size) + ")");
+                    }
                     out.write(buf, 0, n);
                     written += n;
                     long now = System.currentTimeMillis();
@@ -647,25 +660,50 @@ final class ModelDownloader {
         }
     }
 
+    static int effectivePort(URL u) {
+        int p = u.getPort();
+        if (p != -1) return p;
+        return "https".equalsIgnoreCase(u.getProtocol()) ? 443 : 80;
+    }
+
+    /**
+     * Validates a redirect hop for ModelDownloader:
+     *  - Always requires http/https scheme and no embedded userinfo.
+     *  - Default Hugging Face downloads require https on every hop.
+     *  - Custom LAN/mirror downloads forbid HTTPS->HTTP downgrade and cross-host or cross-port pivots.
+     */
+    static String validateRedirectHop(URL initial, URL current, int hop, boolean isCustomSource) {
+        String proto = current.getProtocol() == null ? "" : current.getProtocol().toLowerCase(Locale.ROOT);
+        if (!"http".equals(proto) && !"https".equals(proto)) {
+            return "Refused non-HTTP redirect scheme: " + proto;
+        }
+        if (current.getUserInfo() != null) {
+            return "Refused redirect with embedded credentials";
+        }
+        if (!isCustomSource && !"https".equals(proto)) {
+            return "Refused non-HTTPS redirect during Hugging Face download";
+        }
+        if (isCustomSource && hop > 0) {
+            boolean initialHttps = "https".equalsIgnoreCase(initial.getProtocol());
+            if (initialHttps && !"https".equals(proto)) {
+                return "Refused HTTPS-to-HTTP downgrade redirect on custom source";
+            }
+            String initialHost = initial.getHost() == null ? "" : initial.getHost().toLowerCase(Locale.ROOT);
+            String curHost = current.getHost() == null ? "" : current.getHost().toLowerCase(Locale.ROOT);
+            if (!initialHost.equals(curHost) || effectivePort(initial) != effectivePort(current)) {
+                return "Refused cross-origin redirect on custom download source (" + curHost + ":" + effectivePort(current) + ")";
+            }
+        }
+        return null;
+    }
+
     private HttpURLConnection openFollowingRedirects(String urlStr, long rangeStart, boolean isCustomSource) throws IOException {
         String current = urlStr;
         URL initial = new URL(urlStr);
-        String initialHost = initial.getHost() == null ? "" : initial.getHost().toLowerCase(Locale.ROOT);
-        boolean initialHttps = "https".equalsIgnoreCase(initial.getProtocol());
         for (int hops = 0; hops < MAX_REDIRECTS; hops++) {
             URL curUrl = new URL(current);
-            if (!isCustomSource && !"https".equalsIgnoreCase(curUrl.getProtocol())) {
-                throw new IOException("Refused non-HTTPS redirect during Hugging Face download");
-            }
-            if (isCustomSource && hops > 0) {
-                if (initialHttps && !"https".equalsIgnoreCase(curUrl.getProtocol())) {
-                    throw new IOException("Refused HTTPS-to-HTTP downgrade redirect on custom source");
-                }
-                String curHost = curUrl.getHost() == null ? "" : curUrl.getHost().toLowerCase(Locale.ROOT);
-                if (!initialHost.equals(curHost)) {
-                    throw new IOException("Refused cross-host redirect on custom download source (" + curHost + ")");
-                }
-            }
+            String hopErr = validateRedirectHop(initial, curUrl, hops, isCustomSource);
+            if (hopErr != null) throw new IOException(hopErr);
             HttpURLConnection conn = (HttpURLConnection) curUrl.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);

@@ -217,7 +217,7 @@ final class Pace {
             this.onTooHot = onTooHot;
         }
 
-        void start() {
+        synchronized void start() {
             if (running) return;
             running = true;
             stoppedForHeat = false;
@@ -238,24 +238,24 @@ final class Pace {
             handler.postDelayed(headroomPoller, 2000);
         }
 
-        void observeStats(PerfStats.Snapshot stats) {
+        synchronized void observeStats(PerfStats.Snapshot stats) {
             if (!running) return;
             controller.observeStats(stats);
             apply(controller.evaluate());
         }
 
-        boolean wasStoppedForHeat() {
+        synchronized boolean wasStoppedForHeat() {
             return stoppedForHeat;
         }
 
-        private void pollNow() {
+        private synchronized void pollNow() {
             if (!running) return;
             ThermalLevel lvl = currentThermalLevel(app);
             float hr = currentThermalHeadroom(app);
             apply(controller.updateThermal(lvl, hr));
         }
 
-        private void apply(Action act) {
+        private synchronized void apply(Action act) {
             if (!running) return;
             if (act.stopTooHot) {
                 if (!stoppedForHeat) {
@@ -272,7 +272,7 @@ final class Pace {
             }
         }
 
-        void stop() {
+        synchronized void stop() {
             running = false;
             handler.removeCallbacks(headroomPoller);
             if (Build.VERSION.SDK_INT >= 29 && listener != null) {

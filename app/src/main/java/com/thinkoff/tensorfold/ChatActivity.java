@@ -3484,7 +3484,15 @@ public final class ChatActivity extends Activity {
             String chosenPace = paceValues[paceSpinner.getSelectedItemPosition()];
             int chosenFixedTps = Pace.MIN_FIXED_TPS + paceSeek.getProgress();
             boolean fastMode = (chosenExpBits == 2);
-            boolean packWas = EngineSetup.packOn(this), pack = fastMode && packBox.isChecked();
+            boolean chosenNpuEff = npuAvail && (EngineSetup.PROMPT_NPU.equals(chosenPromptDev)
+                    || (EngineSetup.PROMPT_AUTO.equals(chosenPromptDev) && fastMode));
+            int effectiveSafeMax = Math.max(EngineSetup.MIN_CACHE_MB,
+                    EngineSetup.safeMaxCacheMb(memInfo[1], memInfo[0], 0, chosenNpuEff));
+            if (cacheMb > 0) {
+                cacheMb = Math.min(cacheMb, effectiveSafeMax);
+            }
+            // Only change/delete experts_q2.bin when the user explicitly toggles packBox (never delete on 4-bit switch).
+            boolean packWas = EngineSetup.packOn(this), pack = packBox.isChecked();
             String modelDir = EngineSetup.modelPath(this);
             if (pack && !packWas) {
                 long free = modelDir == null ? 0 : new java.io.File(modelDir).getUsableSpace();
