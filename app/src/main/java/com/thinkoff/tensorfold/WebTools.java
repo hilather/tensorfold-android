@@ -516,8 +516,27 @@ final class WebTools {
         return fetchRaw(url, enforcePublic, null);
     }
 
+    static boolean sameOrigin(URI a, URI b) {
+        if (a == null || b == null) return false;
+        String sa = a.getScheme() == null ? "" : a.getScheme().toLowerCase(Locale.ROOT);
+        String sb = b.getScheme() == null ? "" : b.getScheme().toLowerCase(Locale.ROOT);
+        String ha = a.getHost() == null ? "" : a.getHost().toLowerCase(Locale.ROOT);
+        String hb = b.getHost() == null ? "" : b.getHost().toLowerCase(Locale.ROOT);
+        int pa = a.getPort() != -1 ? a.getPort() : ("https".equals(sa) ? 443 : 80);
+        int pb = b.getPort() != -1 ? b.getPort() : ("https".equals(sb) ? 443 : 80);
+        return sa.equals(sb) && ha.equals(hb) && pa == pb;
+    }
+
     private static FetchResponse fetchRaw(String initialUrl, boolean enforcePublicHttps, String braveKey) throws IOException {
         String current = initialUrl;
+        URI initialOrigin = null;
+        if (!enforcePublicHttps) {
+            try {
+                initialOrigin = new URI(initialUrl);
+            } catch (Exception e) {
+                throw new SecurityException("malformed SearXNG URL");
+            }
+        }
         for (int hops = 0; hops <= MAX_REDIRECTS; hops++) {
             if (cancelled) throw new IOException("cancelled");
             InetAddress pinnedAddr = null;
@@ -530,6 +549,15 @@ final class WebTools {
             } else {
                 String err = WebSecurity.validateSearxngBaseUrl(current);
                 if (err != null) throw new SecurityException(err);
+                try {
+                    if (hops > 0 && !sameOrigin(initialOrigin, new URI(current))) {
+                        throw new SecurityException("Cross-origin SearXNG redirect blocked");
+                    }
+                } catch (SecurityException se) {
+                    throw se;
+                } catch (Exception e) {
+                    throw new SecurityException("malformed redirect URL");
+                }
             }
 
             URL u = new URL(current);
@@ -630,7 +658,22 @@ final class WebTools {
         @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
 
         @Override
+        public Socket createSocket() throws IOException {
+            // Never return an unconnected default socket that could bypass IP validation on connect().
+            throw new SecurityException("Unvalidated unconnected socket blocked");
+        }
+
+        @Override
         public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+            // Android's OkHttp HttpsURLConnection layers TLS over an already-connected plain socket.
+            // Re-verify the actual connected peer IP here to block any DNS-rebinding race.
+            InetAddress peer = s == null ? null : s.getInetAddress();
+            if (peer == null || WebSecurity.isPrivateOrReserved(peer)) {
+                if (s != null) {
+                    try { s.close(); } catch (IOException ignored) {}
+                }
+                throw new SecurityException("Blocked private/reserved peer IP on TLS upgrade");
+            }
             return delegate.createSocket(s, host, port, autoClose);
         }
 

@@ -2593,7 +2593,8 @@ public final class ChatActivity extends Activity {
                     StringBuilder said = new StringBuilder(parsed.text);
                     try {
                         JSONArray callsJson = new JSONArray();
-                        for (AgentTools.Call c : callsToRun) callsJson.put(c.toJson());
+                        int ranCount = Math.min(callsToRun.size(), results.size());
+                        for (int ci = 0; ci < ranCount; ci++) callsJson.put(callsToRun.get(ci).toJson());
                         JSONObject am = new JSONObject().put("role", "assistant")
                                 .put("content", parsed.text).put("tool_calls", callsJson);
                         if (!thinkingText.isEmpty()) am.put("reasoning_content", thinkingText);
@@ -2664,7 +2665,7 @@ public final class ChatActivity extends Activity {
                 reply.body.setText(styledWithSources(display, finalSrcs));
                 renderSources(reply, finalSrcs);
 
-                if (canvasMode) {
+                if (canvasMode && !turnGuard.isTainted()) {
                     String html = extractHtml(answerOnly);
                     if (html != null) {
                         loadCanvasHtml(html);

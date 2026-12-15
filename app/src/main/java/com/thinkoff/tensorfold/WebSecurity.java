@@ -74,14 +74,18 @@ final class WebSecurity {
         }
     }
 
+    private static final int MAX_URL_LENGTH = 2048;
+    private static final Pattern IPV6_LITERAL_CHARS = Pattern.compile("^[0-9a-f:.]+$");
+
     /**
      * Validates a URL for {@code fetch_page} or search-result links.
-     * Strict HTTPS-only, default port (443) only, no userinfo, no local/private hosts or IPs.
+     * Strict HTTPS-only, default port (443) only, no userinfo, max 2048 chars, no local/private hosts or IPs.
      * Returns null if valid, or a short refusal reason if blocked.
      */
     static String validatePublicHttpsUrl(String raw) {
         if (raw == null || raw.trim().isEmpty()) return "URL is empty";
         String s = raw.trim();
+        if (s.length() > MAX_URL_LENGTH) return "URL exceeds maximum length";
         if (containsControlOrSpace(s)) return "URL contains invalid characters";
         URI u;
         try {
@@ -154,8 +158,11 @@ final class WebSecurity {
             return "local/private host refused: " + rawHost;
         }
 
-        // Literal IPv6 (contains ':')
+        // Literal IPv6 (contains ':') — reject zone IDs ('%') and malformed strings before InetAddress.getByName
         if (h.indexOf(':') >= 0) {
+            if (!IPV6_LITERAL_CHARS.matcher(h).matches()) {
+                return "invalid IPv6 host: " + rawHost;
+            }
             try {
                 InetAddress addr = InetAddress.getByName(h);
                 if (isPrivateOrReserved(addr)) return "private/reserved IP refused: " + rawHost;
@@ -406,21 +413,25 @@ final class WebSecurity {
         return sb.toString();
     }
 
-    // ---------- HTML to readable text stripper ----------
+    // ---------- Linear-time O(N), ReDoS-free HTML to readable text stripper ----------
 
-    private static final Pattern HTML_COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
-    private static final Pattern TITLE_RE = Pattern.compile("(?is)<title\\b[^>]*>(.*?)</title>");
-    private static final Pattern DROP_BLOCKS = Pattern.compile(
-            "(?is)<(script|style|noscript|template|iframe|svg|object|embed|nav|footer|aside|head)\\b[^>]*>.*?</\\1\\s*>");
-    // Drop single elements with explicit hidden/display:none/visibility:hidden/opacity:0/font-size:0/aria-hidden="true"
-    private static final Pattern HIDDEN_ELEM = Pattern.compile(
-            "(?is)<([a-z][a-z0-9]*)\\b[^>]*(?:\\bhidden\\b|aria-hidden\\s*=\\s*['\"]?true['\"]?|style\\s*=\\s*['\"][^'\"]*(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s|;|$)|font-size\\s*:\\s*0(?:px|em|rem|%)?(?:\\s|;|$))[^'\"]*['\"])[^>]*>.*?</\\1\\s*>");
-    private static final Pattern BLOCK_TAGS = Pattern.compile(
-            "(?is)</?(?:p|div|br|hr|h[1-6]|li|ul|ol|tr|td|th|pre|blockquote|article|section|main|header|dt|dd)\\b[^>]*>");
-    private static final Pattern LIST_ITEM_OPEN = Pattern.compile("(?is)<li\\b[^>]*>");
-    private static final Pattern ANY_TAG = Pattern.compile("(?s)<[^>]+>");
-    private static final Pattern NUM_ENTITY = Pattern.compile("&#(x?[0-9a-fA-F]+);");
+    private static final Pattern TITLE_RE = Pattern.compile("(?is)<title\\b[^>]*>([^<]{0,512})</title>");
+    private static final Pattern HIDDEN_ATTR_RE = Pattern.compile(
+            "(?is)(?:^|\\s)hidden(?:\\s*=|\\s|$)|\\baria-hidden\\s*=\\s*['\"]?true['\"]?|\\bstyle\\s*=\\s*['\"][^'\"]*(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|opacity\\s*:\\s*0(?:\\.0+)?(?=\\s|;|['\"]|$)|font-size\\s*:\\s*0(?:px|em|rem|%)?(?=\\s|;|['\"]|$))[^'\"]*['\"]");
+    private static final Pattern NUM_ENTITY = Pattern.compile("&#(x?[0-9a-fA-F]{1,7});");
     private static final Pattern PASSWORD_INPUT = Pattern.compile("(?i)<input\\b[^>]*type\\s*=\\s*['\"]?password['\"]?");
+
+    private static final Set<String> RAW_DROP_TAGS = new LinkedHashSet<>(Arrays.asList(
+            "script", "style", "noscript", "template"));
+    private static final Set<String> NESTED_DROP_TAGS = new LinkedHashSet<>(Arrays.asList(
+            "iframe", "svg", "object", "embed", "nav", "footer", "aside", "head"));
+    private static final Set<String> BLOCK_TAG_NAMES = new LinkedHashSet<>(Arrays.asList(
+            "p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+            "li", "ul", "ol", "tr", "td", "th", "pre", "blockquote",
+            "article", "section", "main", "header", "dt", "dd"));
+    private static final Set<String> VOID_TAG_NAMES = new LinkedHashSet<>(Arrays.asList(
+            "area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr"));
 
     static final class StrippedPage {
         final String title;
@@ -434,33 +445,148 @@ final class WebSecurity {
         }
     }
 
+    /**
+     * Single-pass linear-time HTML stripper (zero catastrophic backtracking).
+     * Properly tracks nested tag depth for hidden/dropped containers (e.g. {@code <div hidden><div>...</div> injected</div>})
+     * and stops scanning once enough readable text has been collected for {@code maxChars}.
+     */
     static StrippedPage stripHtml(String html, int maxChars) {
-        if (html == null) return new StrippedPage("", "", false);
+        if (html == null || html.isEmpty()) return new StrippedPage("", "", false);
         int limit = Math.max(200, maxChars);
 
         String title = "";
         Matcher tm = TITLE_RE.matcher(html);
         if (tm.find()) {
-            title = decodeEntities(ANY_TAG.matcher(tm.group(1)).replaceAll("")).replaceAll("\\s+", " ").trim();
+            title = decodeEntities(tm.group(1)).replaceAll("\\s+", " ").trim();
         }
 
-        String s = HTML_COMMENT.matcher(html).replaceAll(" ");
-        // Repeat twice to catch nested nav/aside/hidden blocks safely without catastrophic backtracking
-        for (int pass = 0; pass < 2; pass++) {
-            s = DROP_BLOCKS.matcher(s).replaceAll(" ");
-            s = HIDDEN_ELEM.matcher(s).replaceAll(" ");
+        int len = html.length();
+        int rawLimit = Math.min(len, limit * 3 + 4096);
+        StringBuilder raw = new StringBuilder(Math.min(len, limit + 512));
+
+        String rawDropUntil = null;   // closing tag name for raw-text elements like <script>, <style>
+        String dropTag = null;        // container tag name currently being skipped (hidden or nav/footer/aside/...)
+        int dropDepth = 0;
+
+        int i = 0;
+        while (i < len && raw.length() < rawLimit) {
+            int lt = html.indexOf('<', i);
+            if (lt < 0) {
+                if (rawDropUntil == null && dropDepth == 0) {
+                    raw.append(html, i, Math.min(len, i + (rawLimit - raw.length())));
+                }
+                break;
+            }
+            if (lt > i && rawDropUntil == null && dropDepth == 0) {
+                int take = Math.min(lt - i, rawLimit - raw.length());
+                raw.append(html, i, i + take);
+                if (raw.length() >= rawLimit) break;
+            }
+
+            // HTML comment: <!-- ... -->
+            if (rawDropUntil == null && lt + 3 < len && html.charAt(lt + 1) == '!'
+                    && html.charAt(lt + 2) == '-' && html.charAt(lt + 3) == '-') {
+                int endComment = html.indexOf("-->", lt + 4);
+                i = endComment < 0 ? len : endComment + 3;
+                continue;
+            }
+
+            // Find end of tag '>' respecting quoted attributes (outside raw-text elements)
+            int gt = findTagEnd(html, lt + 1, rawDropUntil != null);
+            if (gt < 0) break;
+
+            // Parse tag name
+            int p = lt + 1;
+            while (p < gt && Character.isWhitespace(html.charAt(p))) p++;
+            boolean closing = false;
+            if (p < gt && html.charAt(p) == '/') {
+                closing = true;
+                p++;
+                while (p < gt && Character.isWhitespace(html.charAt(p))) p++;
+            }
+            int nameStart = p;
+            while (p < gt) {
+                char ch = html.charAt(p);
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == ':') {
+                    p++;
+                } else {
+                    break;
+                }
+            }
+            String tag = html.substring(nameStart, p).toLowerCase(Locale.ROOT);
+            boolean selfClosing = !closing && (gt > lt + 1 && html.charAt(gt - 1) == '/' || VOID_TAG_NAMES.contains(tag));
+
+            if (rawDropUntil != null) {
+                if (closing && rawDropUntil.equals(tag)) {
+                    rawDropUntil = null;
+                }
+                i = gt + 1;
+                continue;
+            }
+
+            if (dropDepth > 0) {
+                if (tag.equals(dropTag)) {
+                    if (closing) {
+                        dropDepth--;
+                        if (dropDepth == 0) dropTag = null;
+                    } else if (!selfClosing) {
+                        dropDepth++;
+                    }
+                }
+                i = gt + 1;
+                continue;
+            }
+
+            if (!closing) {
+                if (RAW_DROP_TAGS.contains(tag)) {
+                    if (!selfClosing) rawDropUntil = tag;
+                    i = gt + 1;
+                    continue;
+                }
+                if (NESTED_DROP_TAGS.contains(tag)) {
+                    if (!selfClosing) {
+                        dropTag = tag;
+                        dropDepth = 1;
+                    }
+                    i = gt + 1;
+                    continue;
+                }
+                if (!tag.isEmpty() && p < gt) {
+                    String attrs = html.substring(p, gt);
+                    if (HIDDEN_ATTR_RE.matcher(attrs).find()) {
+                        if (!selfClosing) {
+                            dropTag = tag;
+                            dropDepth = 1;
+                        }
+                        i = gt + 1;
+                        continue;
+                    }
+                }
+                if ("li".equals(tag)) {
+                    raw.append("\n- ");
+                } else if (BLOCK_TAG_NAMES.contains(tag)) {
+                    raw.append('\n');
+                } else {
+                    raw.append(' ');
+                }
+            } else {
+                if (BLOCK_TAG_NAMES.contains(tag)) {
+                    raw.append('\n');
+                } else {
+                    raw.append(' ');
+                }
+            }
+            i = gt + 1;
         }
-        s = LIST_ITEM_OPEN.matcher(s).replaceAll("\n- ");
-        s = BLOCK_TAGS.matcher(s).replaceAll("\n");
-        s = ANY_TAG.matcher(s).replaceAll(" ");
-        s = decodeEntities(s);
+
+        String s = decodeEntities(raw.toString());
 
         // Collapse whitespace per line while preserving paragraph breaks
         String[] rawLines = s.split("\n");
         StringBuilder out = new StringBuilder(Math.min(s.length(), limit + 128));
         int blankRun = 0;
         for (String line : rawLines) {
-            String trimmed = line.replaceAll("[ \\t\\f\\x0B]+", " ").trim();
+            String trimmed = collapseSpaces(line);
             if (trimmed.isEmpty()) {
                 if (out.length() > 0 && blankRun == 0) {
                     out.append('\n');
@@ -480,6 +606,50 @@ final class WebSecurity {
             cut = true;
         }
         return new StrippedPage(title, body, cut);
+    }
+
+    private static int findTagEnd(String html, int from, boolean rawMode) {
+        int len = html.length();
+        char quote = 0;
+        for (int i = from; i < len; i++) {
+            char c = html.charAt(i);
+            if (!rawMode) {
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '\'' || c == '"') {
+                    quote = c;
+                    continue;
+                }
+            }
+            if (c == '>') return i;
+        }
+        return -1;
+    }
+
+    private static String collapseSpaces(String line) {
+        int len = line.length();
+        int start = 0;
+        while (start < len && line.charAt(start) <= ' ') start++;
+        int end = len;
+        while (end > start && line.charAt(end - 1) <= ' ') end--;
+        if (start >= end) return "";
+        StringBuilder sb = new StringBuilder(end - start);
+        boolean inSpace = false;
+        for (int i = start; i < end; i++) {
+            char c = line.charAt(i);
+            if (c <= ' ') {
+                if (!inSpace) {
+                    sb.append(' ');
+                    inSpace = true;
+                }
+            } else {
+                sb.append(c);
+                inSpace = false;
+            }
+        }
+        return sb.toString();
     }
 
     static String decodeEntities(String s) {
@@ -610,7 +780,7 @@ final class WebSecurity {
         private final Map<String, Source> sourcesByUrl = new LinkedHashMap<>();
         private final List<Source> sourcesInOrder = new ArrayList<>();
 
-        void startTurn(String userMessage) {
+        synchronized void startTurn(String userMessage) {
             tainted = false;
             allowedFetchUrls.clear();
             sourcesByUrl.clear();
@@ -620,22 +790,22 @@ final class WebSecurity {
             }
         }
 
-        boolean isTainted() {
+        synchronized boolean isTainted() {
             return tainted;
         }
 
-        void markTainted() {
+        synchronized void markTainted() {
             tainted = true;
         }
 
-        boolean isUrlAllowedForFetch(String rawUrl) {
+        synchronized boolean isUrlAllowedForFetch(String rawUrl) {
             if (validatePublicHttpsUrl(rawUrl) != null) return false;
             String norm = normalizeUrl(rawUrl);
             return norm != null && allowedFetchUrls.contains(norm);
         }
 
         /** Registers a URL returned by web_search, adding it to the fetch allow-list and assigning a source number. */
-        Source registerSearchResult(String rawUrl, String title) {
+        synchronized Source registerSearchResult(String rawUrl, String title) {
             String norm = normalizeUrl(rawUrl);
             if (norm == null || validatePublicHttpsUrl(norm) != null) return null;
             allowedFetchUrls.add(norm);
@@ -643,7 +813,7 @@ final class WebSecurity {
         }
 
         /** Registers a page actually fetched via fetch_page (must already pass allow-list). */
-        Source registerFetchedPage(String rawUrl, String title) {
+        synchronized Source registerFetchedPage(String rawUrl, String title) {
             String norm = normalizeUrl(rawUrl);
             if (norm == null || validatePublicHttpsUrl(norm) != null) return null;
             return getOrAssignSource(norm, title, true);
@@ -664,8 +834,8 @@ final class WebSecurity {
             return s;
         }
 
-        List<Source> allSources() {
-            return Collections.unmodifiableList(sourcesInOrder);
+        synchronized List<Source> allSources() {
+            return Collections.unmodifiableList(new ArrayList<>(sourcesInOrder));
         }
 
         /**
@@ -675,7 +845,7 @@ final class WebSecurity {
          *  - If no page was fetched and no [n] was cited, any search results returned during the turn
          * Links come ONLY from tool-returned/verified URLs; model-invented [n] or raw URLs are never added.
          */
-        List<Source> finalSources(String answerText) {
+        synchronized List<Source> finalSources(String answerText) {
             if (sourcesInOrder.isEmpty()) return Collections.emptyList();
             Set<Integer> cited = extractCitedNumbers(answerText);
             List<Source> out = new ArrayList<>();
@@ -728,7 +898,7 @@ final class WebSecurity {
         /**
          * Evaluates the security policy for a tool call in the current turn.
          */
-        PolicyCheck checkToolPolicy(AgentTools.Call call) {
+        synchronized PolicyCheck checkToolPolicy(AgentTools.Call call) {
             if (call == null || call.name == null) return PolicyCheck.refuse("invalid tool call");
             switch (call.name) {
                 case "search_notes":
