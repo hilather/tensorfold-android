@@ -1,7 +1,7 @@
 {
-  "repository": "https://github.com/ThinkOffApp/TensorFold",
-  "branch": "android-0.4.3",
-  "commit": "98508fb8128ff7d9c099e75bd70455604e12c557",
+  "repository": "local-fork (based on https://github.com/ThinkOffApp/TensorFold)",
+  "branch": "fork/heretic-thinking-dry-ple4",
+  "commit": "aa624fe80c5e28c1c53a5ae481e383482566b21c",
   "zig_version": "0.17.0",
   "ndk_version": "27.2",
   "library": "libtensorfold_vulkan.so (vulkan_m1/build_android_lib.sh)",

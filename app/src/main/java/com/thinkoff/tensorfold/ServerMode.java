@@ -26,7 +26,7 @@ import java.util.List;
 final class ServerMode {
     private ServerMode() {}
 
-    static final String ACTION_START = "app.localfrontier.server.START", ACTION_STOP = "app.localfrontier.server.STOP";
+    static final String ACTION_START = AppInfo.ACTION_SERVER_START, ACTION_STOP = AppInfo.ACTION_SERVER_STOP;
 
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("server_mode", Context.MODE_PRIVATE);
@@ -51,7 +51,7 @@ final class ServerMode {
     static synchronized String newKey(Context c) {
         byte[] b = new byte[24];
         new SecureRandom().nextBytes(b);
-        String k = "lfs_" + Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+        String k = "cns_" + Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
         prefs(c).edit().putString("key", k).apply();
         return k;
     }

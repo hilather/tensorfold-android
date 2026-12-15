@@ -1,0 +1,32 @@
+Cinder (Android) — Modified Fork Notice
+=========================================
+
+This software is a modified fork based on LocalFrontier (ThinkOffApp/tensorfold-android),
+using the TensorFold engine (ThinkOffApp/TensorFold, originally forked from ashhart/TensorFold).
+
+Modifications:
+- Date: 2026-12-14
+- Modified by: Matt Brewer / hilather fork contributors
+- Summary of changes:
+  1. Rebranded application identity (Cinder, io.hilather.cinder), launcher icon, artwork,
+     and Connect intent actions in compliance with upstream TRADEMARKS.md.
+  2. Added schema-2 mixed-repository model manifest support and pointed the default manifest
+     at yanauto/Qwen4-35B-A3B-Heretic-NVFP4 (Apache-2.0).
+  3. Added on-device thinking / reasoning effort controls (off, low, high, xhigh) with
+     collapsible reasoning display and Connect API reasoning_content support.
+  4. Added DRY repetition penalty sampler controls (off by default) in app settings,
+     Connect API, and Vulkan engine.
+  5. Added opt-in web lookup tools (web_search, fetch_page; off by default) with
+     configurable character limits and prompt-injection/SSRF/exfiltration mitigations.
+  6. Added 4-bit NVFP4 n-gram PLE table decode support in the engine and offline
+     requantization tooling.
+
+Licences:
+- App source code (app/, scripts/, tests/, build files): GNU Affero General Public License
+  v3.0 only (AGPL-3.0-only). Original copyright (C) 2026 ThinkOff; modifications (C) 2026
+  fork contributors. See LICENSE. Corresponding source is made available per AGPL-3.0 §13.
+- TensorFold engine (separate repository): Apache License 2.0.
+- Hexagon NPU prefill kernels: MIT License (adapted from llama.cpp ggml-hexagon).
+- Connect documentation and example client (connect/): MIT License.
+- Model (Qwen4-35B-A3B-Heretic-NVFP4): Apache License 2.0. Qwen4-35B-A3B by Qwen;
+  NVFP4 quantization by RadixArk; Heretic abliteration by yanauto.

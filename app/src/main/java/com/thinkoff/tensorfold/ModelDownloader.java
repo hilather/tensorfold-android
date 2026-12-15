@@ -48,10 +48,20 @@ final class ModelDownloader {
         final String path;
         final long size;
         final String sha256;
+        /** Optional per-file override (schema 2); null inherits Manifest.repo / Manifest.revision. */
+        final String repo;
+        final String revision;
+
         ManifestFile(String path, long size, String sha256) {
+            this(path, size, sha256, null, null);
+        }
+
+        ManifestFile(String path, long size, String sha256, String repo, String revision) {
             this.path = path;
             this.size = size;
             this.sha256 = sha256;
+            this.repo = repo;
+            this.revision = revision;
         }
     }
 
@@ -65,7 +75,9 @@ final class ModelDownloader {
     }
 
     static final class Manifest {
+        final int schema;
         final String name;
+        final String folder;
         final String repo;
         final String revision;
         final String licenseName;
@@ -77,7 +89,15 @@ final class ModelDownloader {
         Manifest(String name, String repo, String revision, String licenseName,
                  String attribution, long totalBytes,
                  List<ManifestFile> files, List<ManifestCopy> copies) {
+            this(1, name, "model", repo, revision, licenseName, attribution, totalBytes, files, copies);
+        }
+
+        Manifest(int schema, String name, String folder, String repo, String revision, String licenseName,
+                 String attribution, long totalBytes,
+                 List<ManifestFile> files, List<ManifestCopy> copies) {
+            this.schema = schema;
             this.name = name;
+            this.folder = folder;
             this.repo = repo;
             this.revision = revision;
             this.licenseName = licenseName;
@@ -88,7 +108,9 @@ final class ModelDownloader {
         }
 
         String fileUrl(ManifestFile f) {
-            return HF_BASE + "/" + repo + "/resolve/" + revision + "/" + f.path;
+            String r = (f.repo != null && !f.repo.isEmpty()) ? f.repo : repo;
+            String rev = (f.revision != null && !f.revision.isEmpty()) ? f.revision : revision;
+            return HF_BASE + "/" + r + "/resolve/" + rev + "/" + f.path;
         }
     }
 
@@ -115,14 +137,21 @@ final class ModelDownloader {
     static synchronized ModelDownloader get(Context ctx) throws Exception {
         if (instance == null) {
             Context app = ctx.getApplicationContext();
-            instance = new ModelDownloader(app, new File(app.getExternalFilesDir(null), "model"));
+            Manifest mf = loadManifest(app);
+            File ext = app.getExternalFilesDir(null);
+            if (ext == null) throw new IOException("External storage unavailable");
+            instance = new ModelDownloader(app, mf, new File(ext, mf.folder));
         }
         return instance;
     }
 
     ModelDownloader(Context ctx, File destDir) throws Exception {
+        this(ctx, loadManifest(ctx), destDir);
+    }
+
+    ModelDownloader(Context ctx, Manifest manifest, File destDir) {
         this.appContext = ctx.getApplicationContext();
-        this.manifest = loadManifest(ctx);
+        this.manifest = manifest;
         this.destDir = destDir;
     }
 
@@ -161,49 +190,92 @@ final class ModelDownloader {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            JSONObject root = new JSONObject(bos.toString(StandardCharsets.UTF_8.name()));
-            String name = root.getString("name");
-            String repo = root.getString("repo");
-            String rev = root.getString("revision");
-            String lic = root.optJSONObject("license") != null
-                    ? root.getJSONObject("license").optString("name", "Apache License 2.0")
-                    : "Apache License 2.0";
-            StringBuilder attr = new StringBuilder();
-            JSONArray attrArr = root.optJSONArray("attribution");
-            if (attrArr != null) {
-                for (int i = 0; i < attrArr.length(); i++) {
-                    if (i > 0) attr.append(" ");
-                    attr.append(attrArr.getString(i));
-                }
-            }
-            long total = root.getLong("totalBytes");
-            JSONArray filesArr = root.getJSONArray("files");
-            List<ManifestFile> files = new ArrayList<>(filesArr.length());
-            for (int i = 0; i < filesArr.length(); i++) {
-                JSONObject fo = filesArr.getJSONObject(i);
-                String p = fo.getString("path");
-                validateRelativePath(p);
-                files.add(new ManifestFile(p, fo.getLong("size"), fo.getString("sha256").toLowerCase(Locale.US)));
-            }
-            List<ManifestCopy> copies = new ArrayList<>();
-            JSONArray copiesArr = root.optJSONArray("copies");
-            if (copiesArr != null) {
-                for (int i = 0; i < copiesArr.length(); i++) {
-                    JSONObject co = copiesArr.getJSONObject(i);
-                    String p = co.getString("path");
-                    String f = co.getString("from");
-                    validateRelativePath(p);
-                    validateRelativePath(f);
-                    copies.add(new ManifestCopy(p, f));
-                }
-            }
-            return new Manifest(name, repo, rev, lic, attr.toString(), total, files, copies);
+            return parseManifest(bos.toString(StandardCharsets.UTF_8.name()));
         }
     }
 
-    private static void validateRelativePath(String p) throws IOException {
+    static Manifest parseManifest(String jsonText) throws Exception {
+        JSONObject root = new JSONObject(jsonText);
+        int schema = root.optInt("schema", 1);
+        if (schema != 1 && schema != 2) {
+            throw new IOException("Unsupported manifest schema: " + schema);
+        }
+        String name = root.getString("name");
+        String folder = root.optString("folder", "model").trim();
+        validateFolder(folder);
+        String repo = root.getString("repo");
+        validateRepo(repo);
+        String rev = root.getString("revision");
+        validateRevision(rev);
+        String lic = root.optJSONObject("license") != null
+                ? root.getJSONObject("license").optString("name", "Apache License 2.0")
+                : "Apache License 2.0";
+        StringBuilder attr = new StringBuilder();
+        JSONArray attrArr = root.optJSONArray("attribution");
+        if (attrArr != null) {
+            for (int i = 0; i < attrArr.length(); i++) {
+                if (i > 0) attr.append(" ");
+                attr.append(attrArr.getString(i));
+            }
+        }
+        long total = root.getLong("totalBytes");
+        JSONArray filesArr = root.getJSONArray("files");
+        List<ManifestFile> files = new ArrayList<>(filesArr.length());
+        for (int i = 0; i < filesArr.length(); i++) {
+            JSONObject fo = filesArr.getJSONObject(i);
+            String p = fo.getString("path");
+            validateRelativePath(p);
+            String fRepo = fo.has("repo") && !fo.isNull("repo") ? fo.getString("repo") : null;
+            String fRev = fo.has("revision") && !fo.isNull("revision") ? fo.getString("revision") : null;
+            if (fRepo != null) {
+                if (schema < 2) throw new IOException("Per-file repo override requires schema 2: " + p);
+                validateRepo(fRepo);
+            }
+            if (fRev != null) {
+                if (schema < 2) throw new IOException("Per-file revision override requires schema 2: " + p);
+                validateRevision(fRev);
+            }
+            files.add(new ManifestFile(p, fo.getLong("size"), fo.getString("sha256").toLowerCase(Locale.US), fRepo, fRev));
+        }
+        List<ManifestCopy> copies = new ArrayList<>();
+        JSONArray copiesArr = root.optJSONArray("copies");
+        if (copiesArr != null) {
+            for (int i = 0; i < copiesArr.length(); i++) {
+                JSONObject co = copiesArr.getJSONObject(i);
+                String p = co.getString("path");
+                String f = co.getString("from");
+                validateRelativePath(p);
+                validateRelativePath(f);
+                copies.add(new ManifestCopy(p, f));
+            }
+        }
+        return new Manifest(schema, name, folder, repo, rev, lic, attr.toString(), total, files, copies);
+    }
+
+    static void validateRelativePath(String p) throws IOException {
         if (p == null || p.isEmpty() || p.startsWith("/") || p.contains("..") || p.contains("\\")) {
             throw new IOException("Unsafe manifest path: " + p);
+        }
+    }
+
+    static void validateFolder(String folder) throws IOException {
+        if (folder == null || folder.isEmpty() || folder.contains("/") || folder.contains("\\")
+                || folder.contains("..") || !folder.matches("[A-Za-z0-9._-]+")) {
+            throw new IOException("Unsafe manifest folder: " + folder);
+        }
+    }
+
+    static void validateRepo(String repo) throws IOException {
+        if (repo == null || repo.isEmpty() || repo.contains("..")
+                || !repo.matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")) {
+            throw new IOException("Unsafe manifest repo: " + repo);
+        }
+    }
+
+    static void validateRevision(String rev) throws IOException {
+        if (rev == null || rev.isEmpty() || rev.contains("..")
+                || !rev.matches("[A-Za-z0-9._-]+")) {
+            throw new IOException("Unsafe manifest revision: " + rev);
         }
     }
 
@@ -300,9 +372,28 @@ final class ModelDownloader {
                 }
 
                 File part = new File(destDir, f.path + ".part");
-                if (part.isFile() && part.length() > f.size) {
-                    part.delete();
+                File partMeta = new File(destDir, f.path + ".part.meta");
+                String expectedMeta = f.sha256 + "\n" + manifest.fileUrl(f);
+                if (part.isFile()) {
+                    boolean stale = part.length() > f.size;
+                    if (!stale && partMeta.isFile()) {
+                        try {
+                            String got = new String(java.nio.file.Files.readAllBytes(partMeta.toPath()), StandardCharsets.UTF_8);
+                            if (!expectedMeta.equals(got)) stale = true;
+                        } catch (IOException ignored) {
+                            stale = true;
+                        }
+                    } else if (!stale) {
+                        stale = true;
+                    }
+                    if (stale) {
+                        part.delete();
+                        partMeta.delete();
+                    }
                 }
+                try {
+                    java.nio.file.Files.write(partMeta.toPath(), expectedMeta.getBytes(StandardCharsets.UTF_8));
+                } catch (IOException ignored) {}
 
                 boolean verified = false;
                 int mismatches = 0;
@@ -363,6 +454,7 @@ final class ModelDownloader {
                     listener.onError("Could not finalize file: " + f.path);
                     return;
                 }
+                partMeta.delete();
                 completedBeforeCurrent += f.size;
             }
 
@@ -482,7 +574,7 @@ final class ModelDownloader {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestProperty("User-Agent", "LocalFrontier-Android/0.3");
+            conn.setRequestProperty("User-Agent", AppInfo.USER_AGENT);
             if (rangeStart > 0) {
                 conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
             }

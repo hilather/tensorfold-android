@@ -26,7 +26,7 @@ final class ConnectGrants {
         if (key != null) return key;
         byte[] b = new byte[24];
         new SecureRandom().nextBytes(b);
-        key = "lfc_" + Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+        key = "cnc_" + Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
         prefs(c).edit().putString(pkg, key).apply();
         return key;
     }

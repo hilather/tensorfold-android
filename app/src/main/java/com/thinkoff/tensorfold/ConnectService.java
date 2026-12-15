@@ -114,14 +114,14 @@ public class ConnectService extends Service {
         if (hold) {
             if (wake == null) {
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-                wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocalFrontier:server");
+                wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, AppInfo.APP_NAME + ":server");
                 wake.acquire();
             }
             if (wifi == null) {
                 WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
                 if (wm != null) {
                     wifi = wm.createWifiLock(Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "LocalFrontier:server");
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF, AppInfo.APP_NAME + ":server");
                     wifi.acquire();
                 }
             }
@@ -147,7 +147,7 @@ public class ConnectService extends Service {
                 PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         return b.setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setContentTitle("LocalFrontier server mode is on")
+                .setContentTitle(AppInfo.APP_NAME + " server mode is on")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(open)

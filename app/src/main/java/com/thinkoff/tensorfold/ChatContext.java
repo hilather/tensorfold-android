@@ -34,6 +34,53 @@ final class ChatContext {
         return (narrow + 2) / 3 + wide;
     }
 
+    /**
+     * Before a tool follow-up turn, trims older tool results (all role="tool" messages except the very newest one)
+     * to at most {@code maxOlderToolChars} characters so multiple fetched pages do not overflow the prompt cap.
+     * Preserves any untrusted-content closing marker.
+     */
+    static JSONArray trimOlderToolResults(JSONArray history, int maxOlderToolChars) {
+        if (history == null || maxOlderToolChars <= 0) return history;
+        int lastToolIdx = -1;
+        for (int i = history.length() - 1; i >= 0; i--) {
+            JSONObject m = history.optJSONObject(i);
+            if (m != null && "tool".equals(m.optString("role"))) {
+                lastToolIdx = i;
+                break;
+            }
+        }
+        if (lastToolIdx <= 0) return history;
+        boolean changed = false;
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject m = history.optJSONObject(i);
+            if (m != null && i < lastToolIdx && "tool".equals(m.optString("role"))) {
+                String content = m.optString("content", "");
+                if (content.length() > maxOlderToolChars) {
+                    try {
+                        String trimmed = trimKeepingFooter(content, maxOlderToolChars);
+                        JSONObject copy = new JSONObject(m.toString());
+                        copy.put("content", trimmed);
+                        out.put(copy);
+                        changed = true;
+                        continue;
+                    } catch (org.json.JSONException ignored) {}
+                }
+            }
+            out.put(m);
+        }
+        return changed ? out : history;
+    }
+
+    private static String trimKeepingFooter(String content, int limit) {
+        int footerIdx = content.lastIndexOf("\n[End of web content");
+        String footer = footerIdx >= 0 ? content.substring(footerIdx) : "";
+        String suffix = "\n[trimmed]" + footer;
+        int keep = Math.max(0, limit - suffix.length());
+        if (keep >= content.length()) return content;
+        return content.substring(0, keep) + suffix;
+    }
+
     /** The chat itself when it fits; otherwise a copy with the oldest turns left out (never the last one). */
     static JSONArray fit(JSONArray history, int budget) {
         int total = 0;

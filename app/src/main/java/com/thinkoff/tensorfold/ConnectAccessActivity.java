@@ -20,7 +20,7 @@ public class ConnectAccessActivity extends Activity {
         String caller = getCallingPackage();
         if (caller == null || caller.equals(getPackageName())) {
             finishWith(RESULT_CANCELED, new Intent().putExtra(EXTRA_ERROR,
-                    "Start this with startActivityForResult, so LocalFrontier can see which app is asking."));
+                    "Start this with startActivityForResult, so " + AppInfo.APP_NAME + " can see which app is asking."));
             return;
         }
         String name = ConnectGrants.label(this, caller);
@@ -32,10 +32,10 @@ public class ConnectAccessActivity extends Activity {
         }
         boolean installed = EngineSetup.modelPath(this) != null && new java.io.File(EngineSetup.modelPath(this)).isDirectory();
         String message = name + " (" + caller + ") wants to send questions to the model on this phone and get its answers.\n\n"
-                + "Everything stays on the phone. You can remove access in LocalFrontier > Settings > Connected apps."
-                + (installed ? "" : "\n\nThe model is not downloaded yet: open LocalFrontier to download it first.");
+                + "Everything stays on the phone. You can remove access in " + AppInfo.APP_NAME + " > Settings > Connected apps."
+                + (installed ? "" : "\n\nThe model is not downloaded yet: open " + AppInfo.APP_NAME + " to download it first.");
         AlertDialog.Builder dialog = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Allow " + name + " to use LocalFrontier?")
+                .setTitle("Allow " + name + " to use " + AppInfo.APP_NAME + "?")
                 .setMessage(message)
                 .setPositiveButton("Allow", (d, w) -> {
                     String key = ConnectGrants.grant(this, caller);

@@ -9,12 +9,12 @@ android {
     compileSdk 36
 
     defaultConfig {
-        // The Play build passes -PTF_APP_ID=app.localfrontier.android; GitHub builds keep the original id.
-        applicationId(project.findProperty('TF_APP_ID') ?: 'com.thinkoff.tensorfold')
+        // Distinct fork applicationId (TRADEMARKS.md); still overridable via -PTF_APP_ID=...
+        applicationId(project.findProperty('TF_APP_ID') ?: 'io.hilather.cinder')
         minSdk 28
         targetSdk 36
-        versionCode 9
-        versionName '0.4.4'
+        versionCode 10
+        versionName '0.5.0-fork'
         ndk {
             abiFilters 'arm64-v8a'
         }
