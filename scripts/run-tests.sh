@@ -59,9 +59,10 @@ SRC="app/src/main/java/com/thinkoff/tensorfold"
     tests/ManifestSchemaTest.java \
     tests/ThinkParserTest.java \
     tests/WebToolsTest.java \
-    tests/PerfSettingsTest.java
+    tests/PerfSettingsTest.java \
+    tests/DraftHeadBuilderTest.java
 
-for cls in SpeechTextTest RichTextTest AgentToolsParseTest ChatContextTest ChatStoreTest ConnectHttpTest ModelCheckTest ManifestSchemaTest ThinkParserTest WebToolsTest PerfSettingsTest; do
+for cls in SpeechTextTest RichTextTest AgentToolsParseTest ChatContextTest ChatStoreTest ConnectHttpTest ModelCheckTest ManifestSchemaTest ThinkParserTest WebToolsTest PerfSettingsTest DraftHeadBuilderTest; do
     "$JAVA" -cp "$out:$JSON_JAR:$ANDROID_JAR" "com.thinkoff.tensorfold.$cls"
 done
 "$JAVA" -cp "$out:$JSON_JAR:$ANDROID_JAR" com.thinkoff.tensorfold.NotesMemoryTest tests/notes-golden.json

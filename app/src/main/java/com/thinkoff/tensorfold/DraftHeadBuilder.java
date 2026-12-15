@@ -51,15 +51,33 @@ final class DraftHeadBuilder {
         for (int i = 0; i < 126; i++) FP8_MIDS[i] = 0.5f * (FP8_LUT[i] + FP8_LUT[i + 1]);
     }
 
-    /** True when the draft head is already there with the expected size. */
+    /** Payload bytes for Qwen4-35B-A3B (E=256, D=2048, MI=512), excluding the safetensors header. */
+    static final long EXPECTED_DATA_BYTES = 452987904L;
+    private static final long MAX_HEADER_BYTES = 1L << 20;
+
+    /**
+     * True when the draft head is already there with a valid safetensors header length and the
+     * exact quantized payload size, regardless of the checkpoint name recorded in __metadata__.
+     */
     static boolean present(File modelDir) {
         File f = new File(modelDir, FILE_NAME);
-        return f.isFile() && f.length() == expectedSize();
+        if (!f.isFile()) return false;
+        long len = f.length();
+        if (len <= 8L + EXPECTED_DATA_BYTES) return false;
+        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+            byte[] lb = new byte[9];
+            raf.readFully(lb);
+            long hlen = ByteBuffer.wrap(lb, 0, 8).order(ByteOrder.LITTLE_ENDIAN).getLong();
+            return lb[8] == '{' && hlen > 0 && hlen <= MAX_HEADER_BYTES && (hlen % 8L) == 0L
+                    && len == 8L + hlen + EXPECTED_DATA_BYTES;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
-    /** Size of the file for Qwen4-35B-A3B (E=256, D=2048, MI=512), header included. */
+    /** Size of the file for Qwen4-35B-A3B-Heretic-NVFP4 (E=256, D=2048, MI=512), header included. */
     static long expectedSize() {
-        return 453266992L;
+        return 453267000L;
     }
 
     /**
@@ -118,6 +136,7 @@ final class DraftHeadBuilder {
         hb.append('}');
         byte[] hdr = hb.toString().getBytes(StandardCharsets.UTF_8);
         int pad = (8 - (hdr.length % 8)) % 8;
+        final long expectedTotal = 8L + hdr.length + pad + off;
 
         File out = new File(outDir, FILE_NAME);
         File part = new File(outDir, FILE_NAME + ".part");
@@ -153,10 +172,10 @@ final class DraftHeadBuilder {
                 }
             }
         }
-        if (part.length() != expectedSize()) {
+        if (part.length() != expectedTotal) {
             long got = part.length();
             part.delete();
-            throw new IOException("Draft head came out " + got + " bytes, expected " + expectedSize());
+            throw new IOException("Draft head came out " + got + " bytes, expected " + expectedTotal);
         }
         if (out.exists()) out.delete();
         if (!part.renameTo(out)) throw new IOException("Could not finalize " + FILE_NAME);
