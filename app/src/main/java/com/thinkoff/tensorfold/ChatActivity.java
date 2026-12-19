@@ -906,7 +906,7 @@ public final class ChatActivity extends Activity {
         chatsLp.setMargins(dp(6), 0, 0, 0);
         bar.addView(chatsBtn, chatsLp);
 
-        // Center: Model title + Powered by TensorFold · Android + heart
+        // Center: model title + app name and mark
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         titleCol.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -931,7 +931,7 @@ public final class ChatActivity extends Activity {
         subRow.addView(smallLogo, new LinearLayout.LayoutParams(dp(13), dp(13)));
 
         TextView sub = new TextView(this);
-        sub.setText(" " + AppInfo.APP_NAME + " · TensorFold engine");
+        sub.setText(" " + AppInfo.APP_NAME + " · on-device");
         sub.setTextSize(10.5f);
         sub.setTextColor(TEXT_MUTED);
         sub.setSingleLine(true);
@@ -1303,7 +1303,7 @@ public final class ChatActivity extends Activity {
         pill.addView(pillLogo, new LinearLayout.LayoutParams(dp(14), dp(14)));
 
         TextView pillText = new TextView(this);
-        pillText.setText("  " + AppInfo.APP_NAME + " · uses the TensorFold engine  ");
+        pillText.setText("  " + AppInfo.APP_NAME + " · runs entirely on this phone  ");
         pillText.setTextSize(12);
         pillText.setTypeface(null, Typeface.BOLD);
         pillText.setTextColor(LAVENDER);
@@ -2407,7 +2407,7 @@ public final class ChatActivity extends Activity {
                     if (!found.ids.isEmpty()) {
                         turnNotes = found.block + "\n\n";
                         turnNotesAt = history.length();
-                        android.util.Log.i("Cinder", "notes: " + found.ids.size() + " of " + notes.size()
+                        android.util.Log.i("tritspeed", "notes: " + found.ids.size() + " of " + notes.size()
                                 + " given, about " + found.tokens + " tok, " + found.candidates + " matched");
                     }
                 }

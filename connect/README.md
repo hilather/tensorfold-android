@@ -1,6 +1,6 @@
-# Cinder Connect (based on TensorFold Connect)
+# tritspeed Connect (based on TensorFold Connect)
 
-> **Fork note:** In this fork (**Cinder**, `io.hilather.cinder`, based on LocalFrontier and using the TensorFold engine), Connect uses its own package name and intent actions so it can install alongside LocalFrontier without intercepting intents meant for LocalFrontier:
+> **Fork note:** In this fork (**tritspeed**, formerly Cinder; package `io.hilather.cinder` kept so installs update in place; based on LocalFrontier and using the TensorFold engine), Connect uses its own package name and intent actions so it can install alongside LocalFrontier without intercepting intents meant for LocalFrontier:
 > - Package: `io.hilather.cinder`
 > - Request access action: `io.hilather.cinder.connect.REQUEST_ACCESS`
 > - Bind service action: `io.hilather.cinder.connect.BIND`

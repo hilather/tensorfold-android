@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 HF_BASE = "https://huggingface.co"
-USER_AGENT = "Cinder-ManifestGen/1.0"
+USER_AGENT = "tritspeed-ManifestGen/1.0"
 
 DEFAULT_QWEN4_FILES = [
     "config.json",

@@ -1,5 +1,5 @@
-Cinder (Android) — Modified Fork Notice
-=========================================
+tritspeed (Android) — Modified Fork Notice
+==========================================
 
 This software is a modified fork based on LocalFrontier (ThinkOffApp/tensorfold-android),
 using the TensorFold engine (ThinkOffApp/TensorFold, originally forked from ashhart/TensorFold).
@@ -20,6 +20,9 @@ Modifications:
      configurable character limits and prompt-injection/SSRF/exfiltration mitigations.
   6. Added 4-bit NVFP4 n-gram PLE table decode support in the engine and offline
      requantization tooling.
+  7. 2026-12-19: renamed the app from Cinder to tritspeed with new original launcher
+     icon and in-app mark. The application id io.hilather.cinder is kept so existing
+     installs update in place.
 
 Licences:
 - App source code (app/, scripts/, tests/, build files): GNU Affero General Public License

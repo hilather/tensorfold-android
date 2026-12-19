@@ -18,7 +18,7 @@
         <intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="smsto"/></intent>
     </queries>
     <application
-        android:label="Cinder"
+        android:label="tritspeed"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.NoActionBar"
@@ -35,7 +35,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Cinder Connect: other apps on this phone ask for access here, then bind the service to use the API. -->
+        <!-- tritspeed Connect: other apps on this phone ask for access here, then bind the service to use the API. -->
         <activity
             android:name=".ConnectAccessActivity"
             android:exported="true"
