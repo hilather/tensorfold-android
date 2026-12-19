@@ -42,7 +42,7 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
-                <action android:name="io.hilather.cinder.connect.REQUEST_ACCESS"/>
+                <action android:name="io.hilather.tritspeed.connect.REQUEST_ACCESS"/>
                 <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
         </activity>
@@ -51,7 +51,7 @@
             android:exported="true"
             android:foregroundServiceType="specialUse">
             <intent-filter>
-                <action android:name="io.hilather.cinder.connect.BIND"/>
+                <action android:name="io.hilather.tritspeed.connect.BIND"/>
             </intent-filter>
             <!-- Server mode: the user turns it on to answer their own devices on the same Wi-Fi. -->
             <property

@@ -1,9 +1,9 @@
 # tritspeed Connect (based on TensorFold Connect)
 
-> **Fork note:** In this fork (**tritspeed**, formerly Cinder; package `io.hilather.cinder` kept so installs update in place; based on LocalFrontier and using the TensorFold engine), Connect uses its own package name and intent actions so it can install alongside LocalFrontier without intercepting intents meant for LocalFrontier:
-> - Package: `io.hilather.cinder`
-> - Request access action: `io.hilather.cinder.connect.REQUEST_ACCESS`
-> - Bind service action: `io.hilather.cinder.connect.BIND`
+> **Fork note:** In this fork (**tritspeed**, formerly Cinder, `io.hilather.tritspeed`, based on LocalFrontier and using the TensorFold engine), Connect uses its own package name and intent actions so it can install alongside LocalFrontier without intercepting intents meant for LocalFrontier:
+> - Package: `io.hilather.tritspeed` (was `io.hilather.cinder` before 2026-12-19)
+> - Request access action: `io.hilather.tritspeed.connect.REQUEST_ACCESS`
+> - Bind service action: `io.hilather.tritspeed.connect.BIND`
 > - API extensions in this fork: optional `reasoning_effort` (`off`, `low`, `high`, `xhigh`) returning `reasoning_content`, optional `dry_multiplier` (`0..2`) and `dry_allowed_length` (`2..64`), and AGPL §13 `source_url` in `GET /v1/models`.
 
 **A 35-billion-parameter model on the phone, as an API.**

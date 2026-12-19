@@ -1,10 +1,12 @@
 <p align="center">
-  <img src="app/src/main/res/drawable/tensorfold_logo.png" alt="TensorFold logo" height="104">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="app/src/main/res/drawable/thinkoff_heart.png" alt="ThinkOff logo" height="104">
+  <img src="docs/brand/tritspeed-icon.svg" alt="tritspeed icon" height="104">
 </p>
 
-<h1 align="center">TensorFold for Android</h1>
+<h1 align="center">tritspeed for Android</h1>
+
+<p align="center">
+  A modified fork of LocalFrontier (ThinkOffApp/tensorfold-android) that uses the TensorFold engine. See <a href="NOTICE">NOTICE</a>.
+</p>
 
 <p align="center">
   <strong>Offline voice and text chat for Android running Qwen4-35B-A3B (NVFP4) completely on device</strong>
