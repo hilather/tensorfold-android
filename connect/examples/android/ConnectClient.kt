@@ -9,7 +9,7 @@ import java.net.URL
 class ConnectClient(private val baseUrl: String, private val key: String) {
 
     class Busy : Exception("The model is answering another question. Try again in a moment.")
-    class NoAccess : Exception("Ask Cinder for access again.")
+    class NoAccess : Exception("Ask tritspeed for access again.")
 
     fun ask(messages: JSONArray, maxTokens: Int = 768, onPiece: (String) -> Unit): String {
         val conn = URL("$baseUrl/chat/completions").openConnection() as HttpURLConnection

@@ -906,7 +906,7 @@ public final class ChatActivity extends Activity {
         chatsLp.setMargins(dp(6), 0, 0, 0);
         bar.addView(chatsBtn, chatsLp);
 
-        // Center: Model title + Powered by TensorFold · Android + heart
+        // Center: model title + app name and mark
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         titleCol.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -927,11 +927,11 @@ public final class ChatActivity extends Activity {
         subRow.setGravity(Gravity.CENTER_VERTICAL);
 
         ImageView smallLogo = new ImageView(this);
-        smallLogo.setImageResource(R.drawable.cinder_mark);
+        smallLogo.setImageResource(R.drawable.tritspeed_mark);
         subRow.addView(smallLogo, new LinearLayout.LayoutParams(dp(13), dp(13)));
 
         TextView sub = new TextView(this);
-        sub.setText(" " + AppInfo.APP_NAME + " · TensorFold engine");
+        sub.setText(" " + AppInfo.APP_NAME + " · on-device");
         sub.setTextSize(10.5f);
         sub.setTextColor(TEXT_MUTED);
         sub.setSingleLine(true);
@@ -1274,7 +1274,7 @@ public final class ChatActivity extends Activity {
         FrameLayout logoBadge = new FrameLayout(this);
         logoBadge.setBackground(circle(SURFACE, 0x59FF69B4, dp(1)));
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.cinder_mark);
+        logo.setImageResource(R.drawable.tritspeed_mark);
         FrameLayout.LayoutParams logoLp = new FrameLayout.LayoutParams(dp(44), dp(44));
         logoLp.gravity = Gravity.CENTER;
         logoBadge.addView(logo, logoLp);
@@ -1299,11 +1299,11 @@ public final class ChatActivity extends Activity {
         pill.setPadding(dp(12), dp(5), dp(12), dp(5));
 
         ImageView pillLogo = new ImageView(this);
-        pillLogo.setImageResource(R.drawable.cinder_mark);
+        pillLogo.setImageResource(R.drawable.tritspeed_mark);
         pill.addView(pillLogo, new LinearLayout.LayoutParams(dp(14), dp(14)));
 
         TextView pillText = new TextView(this);
-        pillText.setText("  " + AppInfo.APP_NAME + " · uses the TensorFold engine  ");
+        pillText.setText("  " + AppInfo.APP_NAME + " · runs entirely on this phone  ");
         pillText.setTextSize(12);
         pillText.setTypeface(null, Typeface.BOLD);
         pillText.setTextColor(LAVENDER);
@@ -1967,7 +1967,7 @@ public final class ChatActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.cinder_mark);
+        logo.setImageResource(R.drawable.tritspeed_mark);
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(15), dp(15));
         logoLp.setMarginEnd(dp(6));
         header.addView(logo, logoLp);
@@ -2407,7 +2407,7 @@ public final class ChatActivity extends Activity {
                     if (!found.ids.isEmpty()) {
                         turnNotes = found.block + "\n\n";
                         turnNotesAt = history.length();
-                        android.util.Log.i("Cinder", "notes: " + found.ids.size() + " of " + notes.size()
+                        android.util.Log.i("tritspeed", "notes: " + found.ids.size() + " of " + notes.size()
                                 + " given, about " + found.tokens + " tok, " + found.candidates + " matched");
                     }
                 }
