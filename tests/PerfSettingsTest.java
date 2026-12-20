@@ -60,11 +60,11 @@ public final class PerfSettingsTest {
         Pace.Action aOff = off.updateThermal(Pace.ThermalLevel.CRITICAL, 0.99f);
         check(aOff.targetTps == 0f && !aOff.stopTooHot, "Off mode must not cap or stop");
 
-        // Fixed mode clamps to 4..15
+        // Fixed mode clamps to 4..30
         Pace.Controller fixLow = new Pace.Controller(Pace.MODE_FIXED, 1, true);
         check(fixLow.evaluate().targetTps == 4f, "Fixed min clamp");
         Pace.Controller fixHigh = new Pace.Controller(Pace.MODE_FIXED, 99, true);
-        check(fixHigh.evaluate().targetTps == 15f, "Fixed max clamp");
+        check(fixHigh.evaluate().targetTps == 30f, "Fixed max clamp");
 
         // Auto mode with thermal data: observe 64 tokens at ~10 tok/s baseline
         Pace.Controller auto = new Pace.Controller(Pace.MODE_AUTO, 8, true);
@@ -103,9 +103,19 @@ public final class PerfSettingsTest {
         int maxTight = EngineSetup.safeMaxCacheMb(4500, 12000, 300, false);
         check(maxTight == 2664, "tight drafter deduction: " + maxTight);
 
-        // 16 GB phone (16000 MB total, 12000 MB avail) -> never above engine 4608 MB clamp
+        // 16 GB phone (16000 MB total, 12000 MB avail) -> never above engine 5458 MB clamp
         int max16 = EngineSetup.safeMaxCacheMb(12000, 16000, 0, false);
-        check(max16 == 4608, "16 GB engine clamp: " + max16);
+        check(max16 == 5458, "16 GB engine clamp: " + max16);
+
+        // 12 GB phone autoCacheMb leaves 1500 MB OS reserve (matches vk_engine.zig pickSafeCacheMb)
+        int auto12 = EngineSetup.autoCacheMb(6500, 11085, true, false);
+        check(auto12 == 5000, "12 GB autoCacheMb reserve: " + auto12);
+        int auto12Full = EngineSetup.autoCacheMb(8000, 11085, true, false);
+        check(auto12Full == 5458, "12 GB autoCacheMb cap: " + auto12Full);
+
+        // Twinplane pack discovery returns null when absent
+        check(EngineSetup.resolveTwinplanePack(new java.io.File("/nonexistent_tf_dir"),
+                new java.io.File("/nonexistent_tf_pack.bin")) == null, "missing pack must return null");
 
         // Pin % clamp 0..80
         check(EngineSetup.clampPinPct(-5) == 0, "pin min");

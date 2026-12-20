@@ -2990,7 +2990,8 @@ public final class ChatActivity extends Activity {
         paceFixedRow.setOrientation(LinearLayout.VERTICAL);
         paceFixedRow.setVisibility(Pace.MODE_FIXED.equals(curPace) ? View.VISIBLE : View.GONE);
         TextView paceFixedLbl = new TextView(this);
-        paceFixedLbl.setText("Fixed pace target: " + curFixedTps + " tok/s (4–15)");
+        final String paceRange = " (" + Pace.MIN_FIXED_TPS + "–" + Pace.MAX_FIXED_TPS + ")";
+        paceFixedLbl.setText("Fixed pace target: " + curFixedTps + " tok/s" + paceRange);
         paceFixedLbl.setTextColor(TEXT_SOFT);
         paceFixedLbl.setTextSize(12);
         paceFixedRow.addView(paceFixedLbl);
@@ -2999,7 +3000,7 @@ public final class ChatActivity extends Activity {
         paceSeek.setProgress(curFixedTps - Pace.MIN_FIXED_TPS);
         paceSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean user) {
-                paceFixedLbl.setText("Fixed pace target: " + (Pace.MIN_FIXED_TPS + p) + " tok/s (4–15)");
+                paceFixedLbl.setText("Fixed pace target: " + (Pace.MIN_FIXED_TPS + p) + " tok/s" + paceRange);
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}

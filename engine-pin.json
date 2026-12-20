@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/hilather/TensorFold",
-  "branch": "fork/heretic-thinking-dry-ple4",
-  "commit": "5368f27af3db8ae8f292d3678bb50b53f9c33bbd",
+  "branch": "feat/ts-android-30tps",
+  "commit": "7f33ec396dcc1dfed30d09140f7812798ce58809",
   "zig_version": "0.17.0",
   "ndk_version": "27.2",
   "library": "libtensorfold_vulkan.so (vulkan_m1/build_android_lib.sh)",

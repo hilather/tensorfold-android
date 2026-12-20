@@ -24,7 +24,7 @@ final class Pace {
     static final String DEFAULT_MODE = MODE_AUTO;
 
     static final int MIN_FIXED_TPS = 4;
-    static final int MAX_FIXED_TPS = 15;
+    static final int MAX_FIXED_TPS = 30;
     static final int DEFAULT_FIXED_TPS = 8;
     static final float HEADROOM_MODERATE_THRESHOLD = 0.85f;
     static final float MIN_AUTO_CAP_TPS = 2.0f;
