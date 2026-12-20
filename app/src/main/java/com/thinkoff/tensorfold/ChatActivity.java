@@ -165,7 +165,8 @@ public final class ChatActivity extends Activity {
                 + ", pace " + EngineSetup.paceMode(this)
                 + (Pace.MODE_FIXED.equals(EngineSetup.paceMode(this)) ? (" " + EngineSetup.paceFixedTps(this) + " tok/s") : "")
                 + ", pin " + (EngineSetup.pinEnabled(this) ? (EngineSetup.pinPct(this) + "%") : "off")
-                + ", experts " + (EngineSetup.top6(this) ? "top-6 (top-8 weights)" : "top-8") + "\n"
+                + ", experts " + (EngineSetup.top6(this) ? "top-6 (top-8 weights)" : "top-8")
+                + ", Heretic edit " + (EngineSetup.hereticOn(this) && EngineSetup.hereticExpertsPackFile(this) != null ? "on" : "off") + "\n"
                 + "Web lookups: " + (WebTools.enabled(this) ? WebTools.providerDisplayName(WebTools.provider(this)) : "off")
                 + " (max chars " + WebTools.maxFetchChars(this) + ")\n"
                 + "DRY: " + (EngineSetup.dryEnabled(this) ? (EngineSetup.dryMultiplier(this) + " / len " + EngineSetup.dryAllowedLength(this)) : "off") + "\n"
@@ -757,6 +758,9 @@ public final class ChatActivity extends Activity {
         // Launch flag for testing over adb: am start ... --ez top6 true|false (saved like the settings checkbox).
         if (getIntent() != null && getIntent().hasExtra("top6")) {
             EngineSetup.prefs(this).edit().putBoolean(EngineSetup.PREF_TOP6, getIntent().getBooleanExtra("top6", false)).apply();
+        }
+        if (getIntent() != null && getIntent().hasExtra("heretic")) {
+            EngineSetup.prefs(this).edit().putBoolean(EngineSetup.PREF_HERETIC, getIntent().getBooleanExtra("heretic", true)).apply();
         }
         reasoningEffort = EngineSetup.defaultReasoningEffort(this);
         applyEngineEnv(fastModeOn());
@@ -3206,6 +3210,16 @@ public final class ChatActivity extends Activity {
         pinPctEdit.setText(String.valueOf(EngineSetup.pinPct(this)));
         fields.addView(pinPctEdit);
 
+        android.widget.CheckBox hereticBox = new android.widget.CheckBox(this);
+        boolean hereticFile = EngineSetup.hereticExpertsPackFile(this) != null;
+        hereticBox.setText("Heretic expert edit (fewer refusals; on by default"
+                + (hereticFile ? ")" : "; needs heretic_experts.tshe in the model folder)"));
+        hereticBox.setTextColor(LAVENDER);
+        hereticBox.setTextSize(13f);
+        hereticBox.setChecked(EngineSetup.hereticOn(this));
+        hereticBox.setPadding(0, dp(8), 0, dp(2));
+        fields.addView(hereticBox);
+
         android.widget.CheckBox top6Box = new android.widget.CheckBox(this);
         top6Box.setText("Use 6 experts per token instead of 8 (faster; weights keep the top-8 sum; off by default)");
         top6Box.setTextColor(LAVENDER);
@@ -3563,6 +3577,7 @@ public final class ChatActivity extends Activity {
                     || pinBox.isChecked() != EngineSetup.pinEnabled(this)
                     || pinPct != EngineSetup.pinPct(this)
                     || top6Box.isChecked() != EngineSetup.top6(this)
+                    || hereticBox.isChecked() != EngineSetup.hereticOn(this)
                     || dryBox.isChecked() != EngineSetup.dryEnabled(this)
                     || Math.abs(dryMult - EngineSetup.dryMultiplier(this)) > 1e-4
                     || dryAllowed != EngineSetup.dryAllowedLength(this);
@@ -3582,6 +3597,7 @@ public final class ChatActivity extends Activity {
                     .putBoolean(EngineSetup.PREF_PIN_ENABLED, pinBox.isChecked())
                     .putInt(EngineSetup.PREF_PIN_PCT, pinPct)
                     .putBoolean(EngineSetup.PREF_TOP6, top6Box.isChecked())
+                    .putBoolean(EngineSetup.PREF_HERETIC, hereticBox.isChecked())
                     .putString(EngineSetup.PREF_DEFAULT_EFFORT, chosenDefEff)
                     .putBoolean(EngineSetup.PREF_DRY_ENABLED, dryBox.isChecked())
                     .putFloat(EngineSetup.PREF_DRY_MULT, (float) dryMult)

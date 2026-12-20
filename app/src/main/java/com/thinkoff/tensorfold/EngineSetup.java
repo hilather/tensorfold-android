@@ -36,6 +36,7 @@ final class EngineSetup {
     static final String PREF_PIN_ENABLED = "expert_pin_enabled"; // default false
     static final String PREF_PIN_PCT = "expert_pin_pct";         // 0..80, default 50
     static final String PREF_TOP6 = "experts_top6";              // default false: top-8 experts
+    static final String PREF_HERETIC = "heretic_edit";           // default true: use the Heretic pack when present
     static final String PREF_PACE_MODE = "pace_mode";            // "auto" | "off" | "fixed"
     static final String PREF_PACE_FIXED_TPS = "pace_fixed_tps";  // 4..30, default 8
 
@@ -301,6 +302,11 @@ final class EngineSetup {
         return resolveHereticExpertsPack(modelDir(c), new File(HERETIC_EXPERTS_FALLBACK_PATH));
     }
 
+    /** The Heretic expert edit, on by default; it only takes effect when the pack file is present. */
+    static boolean hereticOn(Context c) {
+        return prefs(c).getBoolean(PREF_HERETIC, true);
+    }
+
     // ---------- 5a: Pace cap ----------
 
     static String paceMode(Context c) {
@@ -424,7 +430,7 @@ final class EngineSetup {
                 Os.setenv("TF_VK_PREFILL_CHUNK", "512", true);
                 Os.setenv("TF_VK_PREFILL_MOE_MB", "1", true);
                 Os.setenv("TF_VK_PREFILL_MB", "1", true);
-                File hereticPack = hereticExpertsPackFile(c);
+                File hereticPack = hereticOn(c) ? hereticExpertsPackFile(c) : null;
                 if (hereticPack != null) {
                     Os.setenv("TF_VK_HERETIC_EDIT", hereticPack.getAbsolutePath(), true);
                     // Phone dense weights already carry the attention part of the Heretic edit;
