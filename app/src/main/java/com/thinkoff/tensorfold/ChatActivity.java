@@ -671,6 +671,7 @@ public final class ChatActivity extends Activity {
 
     /** The welcome screen's mode line; rewritten when Settings changes the mode. */
     private TextView welcomeSpec;
+    private TextView memReadout;
     private volatile boolean destroyed;
 
     /**
@@ -1326,6 +1327,31 @@ public final class ChatActivity extends Activity {
         specLp.topMargin = dp(6);
         specLp.bottomMargin = dp(16);
         welcomeContainer.addView(spec, specLp);
+
+        // Memory readout and "Free memory" (opens the phone's own memory cleaner; apps cannot close other apps).
+        LinearLayout memRow = new LinearLayout(this);
+        memRow.setOrientation(LinearLayout.HORIZONTAL);
+        memRow.setGravity(Gravity.CENTER_VERTICAL);
+        memRow.setBackground(rounded(SURFACE_RAISED, 12, BORDER, 1));
+        memRow.setPadding(dp(12), dp(8), dp(8), dp(8));
+        memReadout = new TextView(this);
+        memReadout.setTextSize(12);
+        memReadout.setTextColor(TEXT_SOFT);
+        memRow.addView(memReadout, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView memBtn = new TextView(this);
+        memBtn.setText("Free memory");
+        memBtn.setTextSize(12);
+        memBtn.setTypeface(null, Typeface.BOLD);
+        memBtn.setTextColor(LAVENDER);
+        memBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        memBtn.setBackground(rounded(SURFACE, 10, BORDER_STRONG, 1));
+        memBtn.setOnClickListener(v -> openMemoryCleaner());
+        memRow.addView(memBtn);
+        LinearLayout.LayoutParams memLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        memLp.bottomMargin = dp(12);
+        welcomeContainer.addView(memRow, memLp);
+        refreshMemReadout();
 
         // Error card container (shown when model is missing / unreadable)
         errorCardContainer = new LinearLayout(this);
@@ -3684,6 +3710,41 @@ public final class ChatActivity extends Activity {
         super.onResume();
         if (voice != null) voice.foreground();
         if (!busy && messages.getChildCount() == 0) refreshModelCheck();
+        refreshMemReadout();
+    }
+
+    /** Free memory the engine wants for its full expert cache (largest cache plus the reserve kept for dense weights and Android). */
+    static final long MEM_WANT_MB = EngineSetup.MAX_CACHE_MB + 1500L;
+
+    private void refreshMemReadout() {
+        if (memReadout == null) return;
+        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        long availMb = mi.availMem / (1024L * 1024L);
+        long totalMb = mi.totalMem / (1024L * 1024L);
+        boolean ok = availMb >= MEM_WANT_MB;
+        memReadout.setText(String.format(java.util.Locale.US,
+                "Memory: %.1f GB free of %.1f GB\n%s", availMb / 1024.0, totalMb / 1024.0,
+                ok ? "Enough for full speed" : String.format(java.util.Locale.US,
+                        "Full speed wants %.1f GB free; close apps for a bigger cache", MEM_WANT_MB / 1024.0)));
+        memReadout.setTextColor(ok ? DOT_READY : 0xFFFFC14D);
+    }
+
+    /** Android 14+ lets an app close only its own processes, so this opens the phone's memory cleaner
+     *  (Samsung Device care's "Clean now" screen), falling back to the app list. The readout refreshes on return. */
+    private void openMemoryCleaner() {
+        android.content.Intent i = new android.content.Intent("com.samsung.android.sm.ACTION_RAM");
+        try {
+            startActivity(i);
+            return;
+        } catch (Exception ignored) {
+        }
+        try {
+            startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
+        } catch (Exception e) {
+            Toast.makeText(this, "Close other apps from the recent-apps screen to free memory", Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
