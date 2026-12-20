@@ -3734,17 +3734,23 @@ public final class ChatActivity extends Activity {
     /** Android 14+ lets an app close only its own processes, so this opens the phone's memory cleaner
      *  (Samsung Device care's "Clean now" screen), falling back to the app list. The readout refreshes on return. */
     private void openMemoryCleaner() {
-        android.content.Intent i = new android.content.Intent("com.samsung.android.sm.ACTION_RAM");
-        try {
-            startActivity(i);
-            return;
-        } catch (Exception ignored) {
+        StringBuilder refused = new StringBuilder();
+        for (MemoryCleaner.Target t : MemoryCleaner.TARGETS) {
+            android.content.Intent i = t.action != null
+                    ? new android.content.Intent(t.action)
+                    : new android.content.Intent().setComponent(android.content.ComponentName.unflattenFromString(t.component));
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(i);
+                if (refused.length() > 0) android.util.Log.i("TritSpeed", "memory screen refused:" + refused);
+                if (t.hint != null) Toast.makeText(this, t.hint, Toast.LENGTH_LONG).show();
+                return;
+            } catch (Exception e) {
+                refused.append(' ').append(t.action != null ? t.action : t.component).append('=').append(e.getClass().getSimpleName());
+            }
         }
-        try {
-            startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
-        } catch (Exception e) {
-            Toast.makeText(this, "Close other apps from the recent-apps screen to free memory", Toast.LENGTH_LONG).show();
-        }
+        android.util.Log.i("TritSpeed", "memory screen refused:" + refused);
+        Toast.makeText(this, "Close other apps from the recent-apps screen to free memory", Toast.LENGTH_LONG).show();
     }
 
     @Override
