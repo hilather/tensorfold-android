@@ -159,14 +159,14 @@ public final class ChatActivity extends Activity {
                 + "Android: " + android.os.Build.VERSION.RELEASE + " (SDK " + android.os.Build.VERSION.SDK_INT + ")\n"
                 + "Chip: " + socName() + "\n"
                 + "GPU: " + GpuInfo.describe() + "\n"
-                + "Mode: " + EngineSetup.expertBits(this) + "-bit experts, prompt " + EngineSetup.promptDevice(this)
+                + "Mode: " + EngineSetup.expertBits(this) + "-bit answer quality, prompt reading on " + EngineSetup.promptDevice(this)
                 + (EngineSetup.effectiveNpuPrefill(this) ? " (NPU)" : " (GPU)")
-                + ", drafting " + EngineSetup.drafter(this)
-                + ", pace " + EngineSetup.paceMode(this)
+                + ", guess ahead " + EngineSetup.drafter(this)
+                + ", speed limit " + EngineSetup.paceMode(this)
                 + (Pace.MODE_FIXED.equals(EngineSetup.paceMode(this)) ? (" " + EngineSetup.paceFixedTps(this) + " tok/s") : "")
-                + ", pin " + (EngineSetup.pinEnabled(this) ? (EngineSetup.pinPct(this) + "%") : "off")
-                + ", experts " + (EngineSetup.top6(this) ? "top-6 (top-8 weights)" : "top-8")
-                + ", Heretic edit " + (EngineSetup.hereticOn(this) && EngineSetup.hereticExpertsPackFile(this) != null ? "on" : "off") + "\n"
+                + ", keep most-used parts " + (EngineSetup.pinEnabled(this) ? (EngineSetup.pinPct(this) + "%") : "off")
+                + ", " + (EngineSetup.top6(this) ? "6 of 8 parts per token" : "all 8 parts per token")
+                + ", refusals " + (EngineSetup.hereticOn(this) && EngineSetup.hereticExpertsPackFile(this) != null ? "removed" : "not removed") + "\n"
                 + "Web lookups: " + (WebTools.enabled(this) ? WebTools.providerDisplayName(WebTools.provider(this)) : "off")
                 + " (max chars " + WebTools.maxFetchChars(this) + ")\n"
                 + "DRY: " + (EngineSetup.dryEnabled(this) ? (EngineSetup.dryMultiplier(this) + " / len " + EngineSetup.dryAllowedLength(this)) : "off") + "\n"
@@ -2997,7 +2997,7 @@ public final class ChatActivity extends Activity {
 
         // 5b: Speed & cache readout
         android.widget.CheckBox speedBox = new android.widget.CheckBox(this);
-        speedBox.setText("Show speed details (live tok/s, draft %, cache %, prompt speed, temperature)");
+        speedBox.setText("Show speed details while it writes (tokens per second, how often guesses land, memory hits, prompt speed, temperature)");
         speedBox.setTextColor(LAVENDER);
         speedBox.setTextSize(13.5f);
         speedBox.setChecked(EngineSetup.showSpeedDetails(this));
@@ -3006,7 +3006,7 @@ public final class ChatActivity extends Activity {
 
         // 5a: Pace cap (Off / Auto / Fixed 4..15 tok/s)
         TextView paceLbl = new TextView(this);
-        paceLbl.setText("Pace cap (steady speed; Auto slows at moderate/severe heat, pauses at critical)");
+        paceLbl.setText("Speed limit to keep the phone cool (Auto slows down when the phone gets warm and pauses when it gets hot)");
         paceLbl.setTextColor(TEXT_SOFT);
         paceLbl.setTextSize(12.5f);
         paceLbl.setPadding(0, dp(8), 0, dp(2));
@@ -3026,7 +3026,7 @@ public final class ChatActivity extends Activity {
         paceFixedRow.setVisibility(Pace.MODE_FIXED.equals(curPace) ? View.VISIBLE : View.GONE);
         TextView paceFixedLbl = new TextView(this);
         final String paceRange = " (" + Pace.MIN_FIXED_TPS + "–" + Pace.MAX_FIXED_TPS + ")";
-        paceFixedLbl.setText("Fixed pace target: " + curFixedTps + " tok/s" + paceRange);
+        paceFixedLbl.setText("Fixed speed limit: " + curFixedTps + " tok/s" + paceRange);
         paceFixedLbl.setTextColor(TEXT_SOFT);
         paceFixedLbl.setTextSize(12);
         paceFixedRow.addView(paceFixedLbl);
@@ -3035,7 +3035,7 @@ public final class ChatActivity extends Activity {
         paceSeek.setProgress(curFixedTps - Pace.MIN_FIXED_TPS);
         paceSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean user) {
-                paceFixedLbl.setText("Fixed pace target: " + (Pace.MIN_FIXED_TPS + p) + " tok/s" + paceRange);
+                paceFixedLbl.setText("Fixed speed limit: " + (Pace.MIN_FIXED_TPS + p) + " tok/s" + paceRange);
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}
@@ -3051,7 +3051,7 @@ public final class ChatActivity extends Activity {
 
         // 5c: Drafting (Built-in / Off, or Build draft head if sidecar missing)
         TextView draftLbl = new TextView(this);
-        draftLbl.setText("Drafting (two tokens per pass; identical greedy output)");
+        draftLbl.setText("Guess ahead (writes two tokens per step when the guess is right; the answers are the same)");
         draftLbl.setTextColor(TEXT_SOFT);
         draftLbl.setTextSize(12.5f);
         draftLbl.setPadding(0, dp(10), 0, dp(2));
@@ -3068,7 +3068,7 @@ public final class ChatActivity extends Activity {
             fields.addView(draftSpinner);
         } else {
             TextView buildDraftBtn = new TextView(this);
-            buildDraftBtn.setText("Build draft head (0.45 GB, a few minutes)");
+            buildDraftBtn.setText("Build the guess-ahead helper (0.45 GB, a few minutes)");
             buildDraftBtn.setTextColor(MAGENTA);
             buildDraftBtn.setTextSize(13.5f);
             buildDraftBtn.setPadding(0, dp(4), 0, dp(4));
@@ -3078,7 +3078,7 @@ public final class ChatActivity extends Activity {
 
         // 5d: Expert precision (4-bit / 2-bit) & Prompt reading device (Auto / GPU / NPU) + Fast mode preset
         TextView expLbl = new TextView(this);
-        expLbl.setText("Expert precision (4-bit recommended for research quality; 2-bit is faster, less exact)");
+        expLbl.setText("Answer quality (4-bit: best answers, recommended; 2-bit: faster but less accurate)");
         expLbl.setTextColor(TEXT_SOFT);
         expLbl.setTextSize(12.5f);
         expLbl.setPadding(0, dp(10), 0, dp(2));
@@ -3125,7 +3125,7 @@ public final class ChatActivity extends Activity {
         fields.addView(fastPresetBtn, fpLp);
 
         android.widget.CheckBox packBox = new android.widget.CheckBox(this);
-        packBox.setText("Packed experts for 2-bit mode (10.4 GB file next to model, needs 12 GB free; turning off deletes it)");
+        packBox.setText("Faster loading for 2-bit mode (an extra 10.4 GB file next to the model, needs 12 GB free; turning off deletes it)");
         packBox.setTextColor(LAVENDER);
         packBox.setTextSize(13f);
         packBox.setChecked(EngineSetup.packOn(this));
@@ -3153,7 +3153,7 @@ public final class ChatActivity extends Activity {
         final int curCachePref = EngineSetup.cacheMbPref(this);
 
         android.widget.CheckBox cacheAutoBox = new android.widget.CheckBox(this);
-        cacheAutoBox.setText("Expert cache: Auto (currently " + autoCacheVal + " MB; safe max " + safeMaxCache + " MB)");
+        cacheAutoBox.setText("Model memory: Auto (currently " + autoCacheVal + " MB; safe max " + safeMaxCache + " MB)");
         cacheAutoBox.setTextColor(LAVENDER);
         cacheAutoBox.setTextSize(13.5f);
         cacheAutoBox.setChecked(curCachePref == 0);
@@ -3164,7 +3164,7 @@ public final class ChatActivity extends Activity {
                 ? Math.min(autoCacheVal, safeMaxCache)
                 : Math.max(EngineSetup.MIN_CACHE_MB, Math.min(curCachePref, safeMaxCache));
         TextView cacheSliderLbl = new TextView(this);
-        cacheSliderLbl.setText("Manual expert cache: " + initSliderVal + " MB (256–" + safeMaxCache + " MB)");
+        cacheSliderLbl.setText("Model memory, set by hand: " + initSliderVal + " MB (256–" + safeMaxCache + " MB)");
         cacheSliderLbl.setTextColor(TEXT_SOFT);
         cacheSliderLbl.setTextSize(12);
         cacheSliderLbl.setVisibility(curCachePref == 0 ? View.GONE : View.VISIBLE);
@@ -3178,7 +3178,7 @@ public final class ChatActivity extends Activity {
         cacheSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean user) {
                 int mb = Math.min(safeMaxCache, EngineSetup.MIN_CACHE_MB + p * 64);
-                cacheSliderLbl.setText("Manual expert cache: " + mb + " MB (256–" + safeMaxCache + " MB)");
+                cacheSliderLbl.setText("Model memory, set by hand: " + mb + " MB (256–" + safeMaxCache + " MB)");
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}
@@ -3190,7 +3190,7 @@ public final class ChatActivity extends Activity {
         });
 
         android.widget.CheckBox pinBox = new android.widget.CheckBox(this);
-        pinBox.setText("Keep the most-used experts loaded (pins hot experts from expert_heat.bin; off by default)");
+        pinBox.setText("Always keep the most-used parts of the model in memory (off by default)");
         pinBox.setTextColor(LAVENDER);
         pinBox.setTextSize(13f);
         pinBox.setChecked(EngineSetup.pinEnabled(this));
@@ -3198,7 +3198,7 @@ public final class ChatActivity extends Activity {
         fields.addView(pinBox);
 
         TextView pinPctLbl = new TextView(this);
-        pinPctLbl.setText("Pinned cache share % (0–80, default 50)");
+        pinPctLbl.setText("Share of model memory kept for them, % (0–80, default 50)");
         pinPctLbl.setTextColor(TEXT_SOFT);
         pinPctLbl.setTextSize(12);
         pinPctLbl.setPadding(dp(12), dp(2), 0, 0);
@@ -3212,8 +3212,8 @@ public final class ChatActivity extends Activity {
 
         android.widget.CheckBox hereticBox = new android.widget.CheckBox(this);
         boolean hereticFile = EngineSetup.hereticExpertsPackFile(this) != null;
-        hereticBox.setText("Heretic expert edit (fewer refusals; on by default"
-                + (hereticFile ? ")" : "; needs heretic_experts.tshe in the model folder)"));
+        hereticBox.setText("Remove refusals (answers questions the original model turns down; on by default"
+                + (hereticFile ? ")" : "; needs the refusal-removal file, heretic_experts.tshe, in the model folder)"));
         hereticBox.setTextColor(LAVENDER);
         hereticBox.setTextSize(13f);
         hereticBox.setChecked(EngineSetup.hereticOn(this));
@@ -3221,7 +3221,7 @@ public final class ChatActivity extends Activity {
         fields.addView(hereticBox);
 
         android.widget.CheckBox top6Box = new android.widget.CheckBox(this);
-        top6Box.setText("Use 6 experts per token instead of 8 (faster; weights keep the top-8 sum; off by default)");
+        top6Box.setText("Faster, slightly less exact answers: use 6 of the model's 8 specialist parts for each token (off by default)");
         top6Box.setTextColor(LAVENDER);
         top6Box.setTextSize(13f);
         top6Box.setChecked(EngineSetup.top6(this));
@@ -3230,7 +3230,7 @@ public final class ChatActivity extends Activity {
 
         // --- DRY repetition sampler ---
         android.widget.CheckBox dryBox = new android.widget.CheckBox(this);
-        dryBox.setText("Repetition control (DRY) — reduces looping phrases in long chat answers (off by default)");
+        dryBox.setText("Stop repeating phrases in long answers (off by default)");
         dryBox.setTextColor(LAVENDER);
         dryBox.setTextSize(13.5f);
         dryBox.setChecked(EngineSetup.dryEnabled(this));
@@ -3242,7 +3242,7 @@ public final class ChatActivity extends Activity {
         LinearLayout dryMultCol = new LinearLayout(this);
         dryMultCol.setOrientation(LinearLayout.VERTICAL);
         TextView dryMultLbl = new TextView(this);
-        dryMultLbl.setText("DRY multiplier (0.0–2.0)");
+        dryMultLbl.setText("How strongly to stop repeats (0.0–2.0)");
         dryMultLbl.setTextColor(TEXT_SOFT);
         dryMultLbl.setTextSize(12);
         dryMultCol.addView(dryMultLbl);
@@ -3256,7 +3256,7 @@ public final class ChatActivity extends Activity {
         LinearLayout dryAllowCol = new LinearLayout(this);
         dryAllowCol.setOrientation(LinearLayout.VERTICAL);
         TextView dryAllowLbl = new TextView(this);
-        dryAllowLbl.setText("Allowed length (2–64)");
+        dryAllowLbl.setText("Repeated tokens allowed before it steps in (2–64)");
         dryAllowLbl.setTextColor(TEXT_SOFT);
         dryAllowLbl.setTextSize(12);
         dryAllowCol.addView(dryAllowLbl);
@@ -3371,7 +3371,7 @@ public final class ChatActivity extends Activity {
 
         // --- Model check, Driver test, Connect, Server, About ---
         TextView modelCheck = new TextView(this);
-        modelCheck.setText("Check installed model (sizes at once, then SHA-256 of every file: several minutes)");
+        modelCheck.setText("Check the model files (sizes at once, then a full check of every file: several minutes)");
         modelCheck.setTextColor(MAGENTA);
         modelCheck.setTextSize(13.5f);
         modelCheck.setPadding(0, dp(14), 0, dp(4));
@@ -3380,7 +3380,7 @@ public final class ChatActivity extends Activity {
 
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             TextView driverTest = new TextView(this);
-            driverTest.setText("Run driver test (a few minutes; for phones whose GPU check fails)");
+            driverTest.setText("Run graphics driver test (a few minutes; for phones whose graphics check fails)");
             driverTest.setTextColor(MAGENTA);
             driverTest.setTextSize(13.5f);
             driverTest.setPadding(0, dp(10), 0, dp(4));
