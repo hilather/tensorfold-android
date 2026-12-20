@@ -117,9 +117,40 @@ public final class PerfSettingsTest {
         check(EngineSetup.resolveTwinplanePack(new java.io.File("/nonexistent_tf_dir"),
                 new java.io.File("/nonexistent_tf_pack.bin")) == null, "missing pack must return null");
 
+        // Heretic expert-only pack discovery: missing -> null, fallback -> fallback, alt -> alt, primary wins
+        check(EngineSetup.resolveHereticExpertsPack(new java.io.File("/nonexistent_tf_dir"),
+                new java.io.File("/nonexistent_tf_heretic.tshe")) == null, "missing heretic pack must return null");
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("tf_heretic_test");
+            java.io.File dir = tmp.toFile();
+            java.io.File fb = new java.io.File(dir, "fallback.tshe");
+            java.nio.file.Files.write(fb.toPath(), new byte[]{1, 2, 3, 4});
+            check(fb.equals(EngineSetup.resolveHereticExpertsPack(new java.io.File(dir, "empty"), fb)),
+                    "fallback heretic pack should resolve");
+            java.io.File alt = new java.io.File(dir, EngineSetup.HERETIC_EXPERTS_ALT_NAME);
+            java.nio.file.Files.write(alt.toPath(), new byte[]{1, 2, 3, 4});
+            check(alt.equals(EngineSetup.resolveHereticExpertsPack(dir, fb)),
+                    "alt heretic pack in modelDir should beat fallback");
+            java.io.File primary = new java.io.File(dir, EngineSetup.HERETIC_EXPERTS_PACK_NAME);
+            java.nio.file.Files.write(primary.toPath(), new byte[]{1, 2, 3, 4});
+            check(primary.equals(EngineSetup.resolveHereticExpertsPack(dir, fb)),
+                    "primary heretic pack should beat alt");
+            primary.delete();
+            alt.delete();
+            fb.delete();
+            dir.delete();
+        } catch (java.io.IOException e) {
+            throw new AssertionError("temp dir failed", e);
+        }
+
         // Pin % clamp 0..80
         check(EngineSetup.clampPinPct(-5) == 0, "pin min");
         check(EngineSetup.clampPinPct(50) == 50, "pin mid");
         check(EngineSetup.clampPinPct(95) == 80, "pin max");
+
+        // Top-6 with the top-8 denominator: off leaves the engine at its default top-8
+        check(EngineSetup.topkEnv(false) == null, "top-8 sets no engine variables");
+        String[] tk = EngineSetup.topkEnv(true);
+        check(tk != null && "6".equals(tk[0]) && "8".equals(tk[1]), "top-6 sets TF_VK_TOPK=6 and TF_VK_TOPK_NORM_K=8");
     }
 }

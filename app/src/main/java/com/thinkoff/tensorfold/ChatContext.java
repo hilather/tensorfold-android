@@ -12,10 +12,28 @@ final class ChatContext {
     private ChatContext() {}
 
     static int estimate(JSONObject m) {
-        String text = m.optString("content");
+        if (m == null) return 0;
+        int total = 8;
+        Object content = m.opt("content");
+        if (content instanceof String) {
+            total += tokens((String) content);
+        } else if (content instanceof JSONArray) {
+            JSONArray parts = (JSONArray) content;
+            for (int i = 0; i < parts.length(); i++) {
+                JSONObject p = parts.optJSONObject(i);
+                if (p == null) continue;
+                String type = p.optString("type", "");
+                if ("image".equals(type)) {
+                    total += ImageAttachment.imageTokenCount(
+                            p.optInt("width", 0), p.optInt("height", 0), ImageAttachment.DEFAULT_MULTIPLE) + 2;
+                } else if ("text".equals(type)) {
+                    total += tokens(p.optString("text", ""));
+                }
+            }
+        }
         JSONArray calls = m.optJSONArray("tool_calls");
-        if (calls != null) text += calls.toString();
-        return tokens(text) + 8;
+        if (calls != null) total += tokens(calls.toString());
+        return total;
     }
 
     /**

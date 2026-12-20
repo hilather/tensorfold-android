@@ -35,8 +35,12 @@ final class EngineSetup {
     static final String PREF_CACHE_MB = "expert_cache_mb";       // 0 = auto, else 256..5458
     static final String PREF_PIN_ENABLED = "expert_pin_enabled"; // default false
     static final String PREF_PIN_PCT = "expert_pin_pct";         // 0..80, default 50
+    static final String PREF_TOP6 = "experts_top6";              // default false: top-8 experts
+    static final String PREF_HERETIC = "heretic_edit";           // default true: use the Heretic pack when present
     static final String PREF_PACE_MODE = "pace_mode";            // "auto" | "off" | "fixed"
     static final String PREF_PACE_FIXED_TPS = "pace_fixed_tps";  // 4..30, default 8
+    static final String PREF_MAX_CTX = "max_ctx";                // 4096 (default), 8192, 16384, 32768
+    static final String PREF_PROMPT_SPEEDS = "prompt_speed_samples";
 
     static final String DRAFTER_BUILTIN = "builtin";
     static final String DRAFTER_NONE = "none";
@@ -50,6 +54,9 @@ final class EngineSetup {
     static final int MAX_CACHE_12GB_NPU_MB = 3584;
     static final String TWINPLANE_PACK_NAME = "experts_ts.bin";
     static final String TWINPLANE_FALLBACK_PATH = "/data/local/tmp/experts_ts.bin";
+    static final String HERETIC_EXPERTS_PACK_NAME = "heretic_experts.tshe";
+    static final String HERETIC_EXPERTS_ALT_NAME = "heretic_qwen4_nocol_experts_only.tshe";
+    static final String HERETIC_EXPERTS_FALLBACK_PATH = "/data/local/tmp/heretic_experts.tshe";
     static final int DEFAULT_PIN_PCT = 50;
     static final int MAX_PIN_PCT = 80;
 
@@ -185,6 +192,16 @@ final class EngineSetup {
         return v <= 0 ? 0 : Math.max(MIN_CACHE_MB, Math.min(MAX_CACHE_MB, v));
     }
 
+    /** Six experts per token instead of eight, weighted by the top-8 sum (not renormalized). Off by default. */
+    static boolean top6(Context c) {
+        return prefs(c).getBoolean(PREF_TOP6, false);
+    }
+
+    /** Engine variables for the expert count: {TF_VK_TOPK, TF_VK_TOPK_NORM_K}, or null to leave both unset. */
+    static String[] topkEnv(boolean top6) {
+        return top6 ? new String[] {"6", "8"} : null;
+    }
+
     static boolean pinEnabled(Context c) {
         return prefs(c).getBoolean(PREF_PIN_ENABLED, false);
     }
@@ -217,13 +234,36 @@ final class EngineSetup {
         try { return Long.parseLong(parts[1]); } catch (NumberFormatException e) { return 0; }
     }
 
+    static int maxCtx(Context c) {
+        return ContextWindow.normalize(prefs(c).getInt(PREF_MAX_CTX, ContextWindow.DEFAULT_WINDOW));
+    }
+
+    static ContextWindow.PromptSpeedTracker loadPromptSpeeds(Context c) {
+        return ContextWindow.PromptSpeedTracker.deserialize(prefs(c).getString(PREF_PROMPT_SPEEDS, ""));
+    }
+
+    static void recordPromptSpeed(Context c, double tps) {
+        ContextWindow.PromptSpeedTracker tracker = loadPromptSpeeds(c);
+        tracker.record(tps);
+        prefs(c).edit().putString(PREF_PROMPT_SPEEDS, tracker.serialize()).apply();
+    }
+
+    /** Free memory the engine wants for full speed (largest cache + dense/Android reserve + extra KV for window). */
+    static long memWantMb(int window, int kvBytesPerToken) {
+        return MAX_CACHE_MB + 1500L + ContextWindow.extraKvMb(window, kvBytesPerToken);
+    }
+
     /**
      * Pure-Java safe slider upper bound for Section 5e:
-     * MemAvailable - 1.5 GB margin - drafterMb - npuMb (900 MB when NPU prefill is on),
+     * MemAvailable - 1.5 GB margin - drafterMb - npuMb (900 MB when NPU prefill is on) - extraReserveMb (KV/vision),
      * capped at 3584 MB on 12 GB phones with NPU and never above engine's 5458 MB clamp.
      */
     static int safeMaxCacheMb(long memAvailMb, long memTotalMb, int drafterMb, boolean npuOn) {
-        long marginMb = 1536L + Math.max(0, drafterMb) + (npuOn ? 900L : 0L);
+        return safeMaxCacheMb(memAvailMb, memTotalMb, drafterMb, npuOn, 0);
+    }
+
+    static int safeMaxCacheMb(long memAvailMb, long memTotalMb, int drafterMb, boolean npuOn, int extraReserveMb) {
+        long marginMb = 1536L + Math.max(0, drafterMb) + (npuOn ? 900L : 0L) + Math.max(0, extraReserveMb);
         int cap = MAX_CACHE_MB;
         if (npuOn && memTotalMb > 0 && memTotalMb < 13500L) {
             cap = Math.min(cap, MAX_CACHE_12GB_NPU_MB);
@@ -236,6 +276,10 @@ final class EngineSetup {
 
     /** Pure-Java mirror of vk_engine.zig pickSafeCacheMb so Settings displays the current Auto cache size. */
     static int autoCacheMb(long memAvailMb, long memTotalMb, boolean q4Mode, boolean npuOn) {
+        return autoCacheMb(memAvailMb, memTotalMb, q4Mode, npuOn, 0);
+    }
+
+    static int autoCacheMb(long memAvailMb, long memTotalMb, boolean q4Mode, boolean npuOn, int extraReserveMb) {
         if (memAvailMb <= 0) return 1280;
         boolean is8gb = memTotalMb > 0 && memTotalMb < 9500L;
         int cap;
@@ -243,7 +287,8 @@ final class EngineSetup {
         else if (memTotalMb >= 13500L) cap = MAX_CACHE_MB;
         else if (npuOn) cap = MAX_CACHE_12GB_NPU_MB;
         else cap = q4Mode ? MAX_CACHE_MB : 2560;
-        long reserve = (is8gb ? (q4Mode ? 1600L : 2500L) : (q4Mode ? 1500L : 2500L)) + (npuOn ? 900L : 0L);
+        long reserve = (is8gb ? (q4Mode ? 1600L : 2500L) : (q4Mode ? 1500L : 2500L))
+                + (npuOn ? 900L : 0L) + Math.max(0, extraReserveMb);
         int floor = is8gb ? 384 : 512;
         if (memAvailMb <= reserve + floor) return floor;
         return (int) Math.min(cap, memAvailMb - reserve);
@@ -263,6 +308,33 @@ final class EngineSetup {
 
     static File twinplanePackFile(Context c) {
         return resolveTwinplanePack(modelDir(c), new File(TWINPLANE_FALLBACK_PATH));
+    }
+
+    /**
+     * Pure-Java helper: locates an optional expert-only Heretic `.tshe` runtime edit pack
+     * in modelDir first (heretic_experts.tshe or heretic_qwen4_nocol_experts_only.tshe),
+     * then fallbackFile.
+     */
+    static File resolveHereticExpertsPack(File modelDir, File fallbackFile) {
+        if (modelDir != null) {
+            File primary = new File(modelDir, HERETIC_EXPERTS_PACK_NAME);
+            if (primary.isFile() && primary.canRead() && primary.length() > 0L) return primary;
+            File alt = new File(modelDir, HERETIC_EXPERTS_ALT_NAME);
+            if (alt.isFile() && alt.canRead() && alt.length() > 0L) return alt;
+        }
+        if (fallbackFile != null && fallbackFile.isFile() && fallbackFile.canRead() && fallbackFile.length() > 0L) {
+            return fallbackFile;
+        }
+        return null;
+    }
+
+    static File hereticExpertsPackFile(Context c) {
+        return resolveHereticExpertsPack(modelDir(c), new File(HERETIC_EXPERTS_FALLBACK_PATH));
+    }
+
+    /** The Heretic expert edit, on by default; it only takes effect when the pack file is present. */
+    static boolean hereticOn(Context c) {
+        return prefs(c).getBoolean(PREF_HERETIC, true);
     }
 
     // ---------- 5a: Pace cap ----------
@@ -368,18 +440,37 @@ final class EngineSetup {
         return Math.min(neededCap, MAX_CTX - replyTokens) - 64;
     }
 
+    /** Prompt budget for a configurable context window (4,096..32,768) and optional attachment/web usage. */
+    static int promptBudget(int replyTokens, int webMaxChars, int windowCtx, boolean hasAttachment) {
+        int win = ContextWindow.normalize(windowCtx);
+        if (win == MAX_CTX && !hasAttachment) {
+            return promptBudget(replyTokens, webMaxChars);
+        }
+        return Math.max(256, win - Math.max(256, replyTokens) - 64);
+    }
+
     static void apply(Context c, boolean twoBitExperts, int maxTokens) {
-        apply(c, twoBitExperts, maxTokens, defaultReasoningEffort(c), null, null);
+        apply(c, twoBitExperts, maxTokens, defaultReasoningEffort(c), null, null, 0, 0);
     }
 
     static void apply(Context c, boolean twoBitExperts, int maxTokens, String reasoningEffort,
                       Double dryMultiplierOverride, Integer dryAllowedOverride) {
+        apply(c, twoBitExperts, maxTokens, reasoningEffort, dryMultiplierOverride, dryAllowedOverride, 0, 0);
+    }
+
+    static void apply(Context c, boolean twoBitExperts, int maxTokens, String reasoningEffort,
+                      Double dryMultiplierOverride, Integer dryAllowedOverride,
+                      int maxCtxOverride, int extraVisionMb) {
         File tsPack = twoBitExperts ? null : twinplanePackFile(c);
         boolean useTwinplane = (tsPack != null);
         boolean npu = !useTwinplane && effectiveNpuPrefill(c);
         boolean draft = draftingOn(c);
+        int effectiveMaxCtx = maxCtxOverride > 0 ? ContextWindow.normalize(maxCtxOverride) : maxCtx(c);
+        EngineCaps caps = EngineBridge.caps(modelPath(c));
+        int extraKvMb = ContextWindow.extraKvMb(effectiveMaxCtx, caps.kvBytesPerToken);
+        int extraReserveMb = extraKvMb + Math.max(0, extraVisionMb);
         try {
-            Os.setenv("TF_VK_MAX_CTX", String.valueOf(MAX_CTX), true);
+            Os.setenv("TF_VK_MAX_CTX", String.valueOf(effectiveMaxCtx), true);
             Os.setenv("TF_VK_CHAT_MAX_TOKENS", String.valueOf(maxTokens), true);
             Os.setenv("TF_VK_EXP_Q2", twoBitExperts ? "1" : "0", true);
             Os.setenv("TF_VK_HMX_PREFILL", npu ? "1" : "0", true);
@@ -388,8 +479,20 @@ final class EngineSetup {
                 Os.setenv("TF_VK_PREFILL_CHUNK", "512", true);
                 Os.setenv("TF_VK_PREFILL_MOE_MB", "1", true);
                 Os.setenv("TF_VK_PREFILL_MB", "1", true);
+                File hereticPack = hereticOn(c) ? hereticExpertsPackFile(c) : null;
+                if (hereticPack != null) {
+                    Os.setenv("TF_VK_HERETIC_EDIT", hereticPack.getAbsolutePath(), true);
+                    // Phone dense weights already carry the attention part of the Heretic edit;
+                    // enforce experts-only at load time so attention is never applied twice.
+                    Os.setenv("TF_VK_HERETIC_EXPERTS_ONLY", "1", true);
+                } else {
+                    Os.unsetenv("TF_VK_HERETIC_EDIT");
+                    Os.unsetenv("TF_VK_HERETIC_EXPERTS_ONLY");
+                }
             } else {
                 Os.unsetenv("TF_VK_TS_PACK");
+                Os.unsetenv("TF_VK_HERETIC_EDIT");
+                Os.unsetenv("TF_VK_HERETIC_EXPERTS_ONLY");
                 Os.setenv("TF_VK_PREFILL_CHUNK", npu ? "1024" : "0", true);
                 Os.setenv("TF_VK_PREFILL_MOE_MB", (twoBitExperts || npu) ? "1" : "0", true);
                 Os.setenv("TF_VK_PREFILL_MB", (twoBitExperts || npu) ? "1" : "0", true);
@@ -402,9 +505,15 @@ final class EngineSetup {
             int cacheMb = cacheMbPref(c);
             if (cacheMb >= MIN_CACHE_MB) {
                 long[] mem = readMemInfoMb();
-                int safeCap = safeMaxCacheMb(mem[1], mem[0], 0, npu);
+                int safeCap = safeMaxCacheMb(mem[1], mem[0], 0, npu, extraReserveMb);
                 int clamped = Math.max(MIN_CACHE_MB, Math.min(cacheMb, safeCap));
                 Os.setenv("TF_VK_CACHE_MB", String.valueOf(clamped), true);
+            } else if (extraReserveMb > 0) {
+                // Larger window (> 4,096) or vision turn: explicitly shrink the auto expert cache
+                // by the KV / vision memory delta so the phone does not run out of memory (Section 3.2).
+                long[] mem = readMemInfoMb();
+                int shrunk = autoCacheMb(mem[1], mem[0], !twoBitExperts, npu, extraReserveMb);
+                Os.setenv("TF_VK_CACHE_MB", String.valueOf(Math.max(MIN_CACHE_MB, shrunk)), true);
             } else {
                 Os.unsetenv("TF_VK_CACHE_MB");
             }
@@ -416,6 +525,15 @@ final class EngineSetup {
             } else {
                 Os.unsetenv("TF_VK_HEAT_FILE");
             }
+            String[] tk = topkEnv(top6(c));
+            if (tk != null) {
+                Os.setenv("TF_VK_TOPK", tk[0], true);
+                Os.setenv("TF_VK_TOPK_NORM_K", tk[1], true);
+            } else {
+                Os.unsetenv("TF_VK_TOPK");
+                Os.unsetenv("TF_VK_TOPK_NORM_K");
+            }
+            Os.unsetenv("TRITSPEED_TOPK_NORM_K");
             if (pinEnabled(c) && pinPct(c) > 0) {
                 Os.setenv("TF_VK_PIN_PCT", String.valueOf(pinPct(c)), true);
             } else {

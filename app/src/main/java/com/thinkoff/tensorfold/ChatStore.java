@@ -62,6 +62,12 @@ final class ChatStore {
             if (b != null && "user".equals(b.optString("role"))) {
                 String t = b.optString("text").replaceAll("\\s+", " ").trim();
                 if (!t.isEmpty()) return t.length() > 60 ? t.substring(0, 59) + "…" : t;
+                JSONObject att = b.optJSONObject("attachment");
+                if (att != null) {
+                    String fn = att.optString("name", "").trim();
+                    if (!fn.isEmpty()) return fn.length() > 60 ? fn.substring(0, 59) + "…" : fn;
+                }
+                if (b.optJSONObject("image") != null) return "[image]";
             }
         }
         return "Chat";
@@ -151,7 +157,21 @@ final class ChatStore {
 
     static void delete(File dir, String id) {
         if (!validId(id)) return;
-        new File(chatsDir(dir), id + ".json").delete();
+        File f = new File(chatsDir(dir), id + ".json");
+        JSONObject saved = read(f);
+        if (saved != null) {
+            JSONArray bs = saved.optJSONArray("bubbles");
+            if (bs != null) {
+                for (int i = 0; i < bs.length(); i++) {
+                    JSONObject b = bs.optJSONObject(i);
+                    JSONObject img = b != null ? b.optJSONObject("image") : null;
+                    String thumb = img != null ? img.optString("thumb", "") : "";
+                    File tf = ImageAttachment.resolveThumbFile(dir, thumb);
+                    if (tf != null && tf.isFile()) tf.delete();
+                }
+            }
+        }
+        f.delete();
         if (id.equals(current(dir))) setCurrent(dir, null);
     }
 

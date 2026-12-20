@@ -1,7 +1,9 @@
 #include <jni.h>
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 typedef struct {
     uint32_t generated;
@@ -17,6 +19,11 @@ typedef struct {
     float pace_tps;
     uint32_t pinned_slots;
     uint32_t cache_slots;
+    /* Section 4.4: prompt reading progress (zeroed when engine does not populate them yet). */
+    uint32_t prompt_tokens_done;
+    uint32_t prompt_tokens_total;
+    /* Guard padding against future engine struct extensions. */
+    uint64_t _reserved[4];
 } TfStats;
 
 extern int tf_vk_chat_generate_messages(const char*,const uint8_t*,size_t,void(*)(void*,const uint8_t*,size_t),void*);
@@ -25,6 +32,17 @@ extern void tf_vk_chat_set_pace(float tps);
 extern void tf_vk_chat_stats(TfStats *out);
 extern int tf_chat_generate_messages(const char*,const uint8_t*,size_t,void(*)(void*,const uint8_t*,size_t),void*);
 extern void tf_chat_stop(void);
+
+typedef int (*tf_vk_caps_fn)(const char*, uint8_t*, size_t);
+typedef int64_t (*tf_vk_count_tokens_fn)(const char*, const uint8_t*, size_t);
+
+static tf_vk_caps_fn resolve_caps_fn(void) {
+    return (tf_vk_caps_fn)dlsym(RTLD_DEFAULT, "tf_vk_caps");
+}
+
+static tf_vk_count_tokens_fn resolve_count_tokens_fn(void) {
+    return (tf_vk_count_tokens_fn)dlsym(RTLD_DEFAULT, "tf_vk_count_tokens");
+}
 
 typedef struct {JNIEnv *env; jobject stream; jmethodID method;} Callback;
 static void output(void *opaque,const uint8_t *bytes,size_t n){Callback*c=opaque;JNIEnv*e=c->env;if((*e)->ExceptionCheck(e))return;jbyteArray a=(*e)->NewByteArray(e,(jsize)n);if(!a)return;(*e)->SetByteArrayRegion(e,a,0,(jsize)n,(const jbyte*)bytes);(*e)->CallVoidMethod(e,c->stream,c->method,a);(*e)->DeleteLocalRef(e,a);}
@@ -41,9 +59,9 @@ JNIEXPORT jlongArray JNICALL Java_com_thinkoff_tensorfold_EngineBridge_statsNati
     (void)c;
     TfStats s = {0};
     tf_vk_chat_stats(&s);
-    jlongArray out = (*e)->NewLongArray(e, 13);
+    jlongArray out = (*e)->NewLongArray(e, 15);
     if (!out) return NULL;
-    jlong vals[13];
+    jlong vals[15];
     vals[0] = (jlong)s.generated;
     vals[1] = (jlong)s.decode_ms;
     vals[2] = (jlong)s.prefill_tokens;
@@ -57,6 +75,44 @@ JNIEXPORT jlongArray JNICALL Java_com_thinkoff_tensorfold_EngineBridge_statsNati
     vals[10] = (jlong)(s.pace_tps * 1000.0f);
     vals[11] = (jlong)s.pinned_slots;
     vals[12] = (jlong)s.cache_slots;
-    (*e)->SetLongArrayRegion(e, out, 0, 13, vals);
+    vals[13] = (jlong)s.prompt_tokens_done;
+    vals[14] = (jlong)s.prompt_tokens_total;
+    (*e)->SetLongArrayRegion(e, out, 0, 15, vals);
     return out;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_thinkoff_tensorfold_EngineBridge_capsNative(JNIEnv*e,jclass c,jstring model){
+    (void)c;
+    if (!model) return NULL;
+    tf_vk_caps_fn fn = resolve_caps_fn();
+    if (!fn) return NULL;
+    const char *m = (*e)->GetStringUTFChars(e, model, 0);
+    if (!m) return NULL;
+    uint8_t buf[4096];
+    int n = fn(m, buf, sizeof(buf));
+    (*e)->ReleaseStringUTFChars(e, model, m);
+    if (n <= 0 || (size_t)n > sizeof(buf)) return NULL;
+    jbyteArray out = (*e)->NewByteArray(e, (jsize)n);
+    if (!out) return NULL;
+    (*e)->SetByteArrayRegion(e, out, 0, (jsize)n, (const jbyte*)buf);
+    return out;
+}
+
+JNIEXPORT jlong JNICALL Java_com_thinkoff_tensorfold_EngineBridge_countTokensNative(JNIEnv*e,jclass c,jstring model,jbyteArray messages){
+    (void)c;
+    if (!model || !messages) return (jlong)-1;
+    tf_vk_count_tokens_fn fn = resolve_count_tokens_fn();
+    if (!fn) return (jlong)-1;
+    const char *m = (*e)->GetStringUTFChars(e, model, 0);
+    if (!m) return (jlong)-1;
+    jbyte *p = (*e)->GetByteArrayElements(e, messages, 0);
+    if (!p) {
+        (*e)->ReleaseStringUTFChars(e, model, m);
+        return (jlong)-1;
+    }
+    size_t len = (size_t)(*e)->GetArrayLength(e, messages);
+    int64_t count = fn(m, (const uint8_t*)p, len);
+    (*e)->ReleaseByteArrayElements(e, messages, p, JNI_ABORT);
+    (*e)->ReleaseStringUTFChars(e, model, m);
+    return (jlong)count;
 }
