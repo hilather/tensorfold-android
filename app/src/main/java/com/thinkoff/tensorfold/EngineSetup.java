@@ -35,6 +35,7 @@ final class EngineSetup {
     static final String PREF_CACHE_MB = "expert_cache_mb";       // 0 = auto, else 256..5458
     static final String PREF_PIN_ENABLED = "expert_pin_enabled"; // default false
     static final String PREF_PIN_PCT = "expert_pin_pct";         // 0..80, default 50
+    static final String PREF_TOP6 = "experts_top6";              // default false: top-8 experts
     static final String PREF_PACE_MODE = "pace_mode";            // "auto" | "off" | "fixed"
     static final String PREF_PACE_FIXED_TPS = "pace_fixed_tps";  // 4..30, default 8
 
@@ -186,6 +187,16 @@ final class EngineSetup {
     static int cacheMbPref(Context c) {
         int v = prefs(c).getInt(PREF_CACHE_MB, 0);
         return v <= 0 ? 0 : Math.max(MIN_CACHE_MB, Math.min(MAX_CACHE_MB, v));
+    }
+
+    /** Six experts per token instead of eight, weighted by the top-8 sum (not renormalized). Off by default. */
+    static boolean top6(Context c) {
+        return prefs(c).getBoolean(PREF_TOP6, false);
+    }
+
+    /** Engine variables for the expert count: {TF_VK_TOPK, TF_VK_TOPK_NORM_K}, or null to leave both unset. */
+    static String[] topkEnv(boolean top6) {
+        return top6 ? new String[] {"6", "8"} : null;
     }
 
     static boolean pinEnabled(Context c) {
@@ -453,6 +464,15 @@ final class EngineSetup {
             } else {
                 Os.unsetenv("TF_VK_HEAT_FILE");
             }
+            String[] tk = topkEnv(top6(c));
+            if (tk != null) {
+                Os.setenv("TF_VK_TOPK", tk[0], true);
+                Os.setenv("TF_VK_TOPK_NORM_K", tk[1], true);
+            } else {
+                Os.unsetenv("TF_VK_TOPK");
+                Os.unsetenv("TF_VK_TOPK_NORM_K");
+            }
+            Os.unsetenv("TRITSPEED_TOPK_NORM_K");
             if (pinEnabled(c) && pinPct(c) > 0) {
                 Os.setenv("TF_VK_PIN_PCT", String.valueOf(pinPct(c)), true);
             } else {

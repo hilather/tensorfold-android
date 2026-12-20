@@ -147,5 +147,10 @@ public final class PerfSettingsTest {
         check(EngineSetup.clampPinPct(-5) == 0, "pin min");
         check(EngineSetup.clampPinPct(50) == 50, "pin mid");
         check(EngineSetup.clampPinPct(95) == 80, "pin max");
+
+        // Top-6 with the top-8 denominator: off leaves the engine at its default top-8
+        check(EngineSetup.topkEnv(false) == null, "top-8 sets no engine variables");
+        String[] tk = EngineSetup.topkEnv(true);
+        check(tk != null && "6".equals(tk[0]) && "8".equals(tk[1]), "top-6 sets TF_VK_TOPK=6 and TF_VK_TOPK_NORM_K=8");
     }
 }
