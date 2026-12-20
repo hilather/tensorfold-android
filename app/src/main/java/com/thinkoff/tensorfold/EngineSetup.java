@@ -50,6 +50,9 @@ final class EngineSetup {
     static final int MAX_CACHE_12GB_NPU_MB = 3584;
     static final String TWINPLANE_PACK_NAME = "experts_ts.bin";
     static final String TWINPLANE_FALLBACK_PATH = "/data/local/tmp/experts_ts.bin";
+    static final String HERETIC_EXPERTS_PACK_NAME = "heretic_experts.tshe";
+    static final String HERETIC_EXPERTS_ALT_NAME = "heretic_qwen4_nocol_experts_only.tshe";
+    static final String HERETIC_EXPERTS_FALLBACK_PATH = "/data/local/tmp/heretic_experts.tshe";
     static final int DEFAULT_PIN_PCT = 50;
     static final int MAX_PIN_PCT = 80;
 
@@ -265,6 +268,28 @@ final class EngineSetup {
         return resolveTwinplanePack(modelDir(c), new File(TWINPLANE_FALLBACK_PATH));
     }
 
+    /**
+     * Pure-Java helper: locates an optional expert-only Heretic `.tshe` runtime edit pack
+     * in modelDir first (heretic_experts.tshe or heretic_qwen4_nocol_experts_only.tshe),
+     * then fallbackFile.
+     */
+    static File resolveHereticExpertsPack(File modelDir, File fallbackFile) {
+        if (modelDir != null) {
+            File primary = new File(modelDir, HERETIC_EXPERTS_PACK_NAME);
+            if (primary.isFile() && primary.canRead() && primary.length() > 0L) return primary;
+            File alt = new File(modelDir, HERETIC_EXPERTS_ALT_NAME);
+            if (alt.isFile() && alt.canRead() && alt.length() > 0L) return alt;
+        }
+        if (fallbackFile != null && fallbackFile.isFile() && fallbackFile.canRead() && fallbackFile.length() > 0L) {
+            return fallbackFile;
+        }
+        return null;
+    }
+
+    static File hereticExpertsPackFile(Context c) {
+        return resolveHereticExpertsPack(modelDir(c), new File(HERETIC_EXPERTS_FALLBACK_PATH));
+    }
+
     // ---------- 5a: Pace cap ----------
 
     static String paceMode(Context c) {
@@ -388,8 +413,20 @@ final class EngineSetup {
                 Os.setenv("TF_VK_PREFILL_CHUNK", "512", true);
                 Os.setenv("TF_VK_PREFILL_MOE_MB", "1", true);
                 Os.setenv("TF_VK_PREFILL_MB", "1", true);
+                File hereticPack = hereticExpertsPackFile(c);
+                if (hereticPack != null) {
+                    Os.setenv("TF_VK_HERETIC_EDIT", hereticPack.getAbsolutePath(), true);
+                    // Phone dense weights already carry the attention part of the Heretic edit;
+                    // enforce experts-only at load time so attention is never applied twice.
+                    Os.setenv("TF_VK_HERETIC_EXPERTS_ONLY", "1", true);
+                } else {
+                    Os.unsetenv("TF_VK_HERETIC_EDIT");
+                    Os.unsetenv("TF_VK_HERETIC_EXPERTS_ONLY");
+                }
             } else {
                 Os.unsetenv("TF_VK_TS_PACK");
+                Os.unsetenv("TF_VK_HERETIC_EDIT");
+                Os.unsetenv("TF_VK_HERETIC_EXPERTS_ONLY");
                 Os.setenv("TF_VK_PREFILL_CHUNK", npu ? "1024" : "0", true);
                 Os.setenv("TF_VK_PREFILL_MOE_MB", (twoBitExperts || npu) ? "1" : "0", true);
                 Os.setenv("TF_VK_PREFILL_MB", (twoBitExperts || npu) ? "1" : "0", true);

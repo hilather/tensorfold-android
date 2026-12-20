@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/hilather/TensorFold",
-  "branch": "feat/ts-android-30tps",
-  "commit": "7f33ec396dcc1dfed30d09140f7812798ce58809",
+  "branch": "feat/ts-android-30tps-heretic",
+  "commit": "072e162bf31a3256e9330129f3c0486ebcf97526",
   "zig_version": "0.17.0",
   "ndk_version": "27.2",
   "library": "libtensorfold_vulkan.so (vulkan_m1/build_android_lib.sh)",
