@@ -10,7 +10,7 @@ final class PerfStats {
     private PerfStats() {}
 
     static final class Snapshot {
-        static final Snapshot EMPTY = new Snapshot(0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0, 0);
+        static final Snapshot EMPTY = new Snapshot(0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, 0f, 0, 0, 0, 0);
 
         final int generated;
         final int decodeMs;
@@ -25,11 +25,22 @@ final class PerfStats {
         final float paceTps;
         final int pinnedSlots;
         final int cacheSlots;
+        final int promptTokensDone;
+        final int promptTokensTotal;
 
         Snapshot(int generated, int decodeMs, int prefillTokens, int prefillMs,
                  int mtpAccepted, int mtpDrafted, long cacheHits, long cacheMisses,
                  float first256Tps, float last256Tps, float paceTps,
                  int pinnedSlots, int cacheSlots) {
+            this(generated, decodeMs, prefillTokens, prefillMs, mtpAccepted, mtpDrafted,
+                    cacheHits, cacheMisses, first256Tps, last256Tps, paceTps,
+                    pinnedSlots, cacheSlots, 0, 0);
+        }
+
+        Snapshot(int generated, int decodeMs, int prefillTokens, int prefillMs,
+                 int mtpAccepted, int mtpDrafted, long cacheHits, long cacheMisses,
+                 float first256Tps, float last256Tps, float paceTps,
+                 int pinnedSlots, int cacheSlots, int promptTokensDone, int promptTokensTotal) {
             this.generated = generated;
             this.decodeMs = decodeMs;
             this.prefillTokens = prefillTokens;
@@ -43,15 +54,19 @@ final class PerfStats {
             this.paceTps = paceTps;
             this.pinnedSlots = pinnedSlots;
             this.cacheSlots = cacheSlots;
+            this.promptTokensDone = Math.max(0, promptTokensDone);
+            this.promptTokensTotal = Math.max(0, promptTokensTotal);
         }
 
         static Snapshot fromRaw(long[] v) {
             if (v == null || v.length < 13) return EMPTY;
+            int pDone = v.length >= 15 ? (int) v[13] : 0;
+            int pTotal = v.length >= 15 ? (int) v[14] : 0;
             return new Snapshot(
                     (int) v[0], (int) v[1], (int) v[2], (int) v[3],
                     (int) v[4], (int) v[5], v[6], v[7],
                     v[8] / 1000.0f, v[9] / 1000.0f, v[10] / 1000.0f,
-                    (int) v[11], (int) v[12]);
+                    (int) v[11], (int) v[12], pDone, pTotal);
         }
 
         double decodeTps() {

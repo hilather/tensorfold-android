@@ -33,7 +33,7 @@ mkdir -p "$VK_OUT_DIR" "$JNI"
 sh "$TENSORFOLD_ENGINE_DIR/vulkan_m1/build_android_lib.sh"
 
 "$TOOL/bin/aarch64-linux-android28-clang" -O2 -fPIC -shared "$ROOT/app/src/main/cpp/chat_jni.c" \
-  -L "$VK_OUT_DIR" -ltensorfold_vulkan -Wl,-z,max-page-size=16384 -Wl,-soname,libtensorfold_chat.so -o "$VK_OUT_DIR/libtensorfold_chat.so"
+  -L "$VK_OUT_DIR" -ltensorfold_vulkan -ldl -Wl,-z,max-page-size=16384 -Wl,-soname,libtensorfold_chat.so -o "$VK_OUT_DIR/libtensorfold_chat.so"
 
 # Debug info would carry the build machine's paths; the app ships stripped libraries.
 "$TOOL/bin/llvm-strip" --strip-debug -o "$JNI/libtensorfold_vulkan.so" "$VK_OUT_DIR/libtensorfold_vulkan.so"
