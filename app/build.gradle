@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         // Distinct fork applicationId (TRADEMARKS.md); still overridable via -PTF_APP_ID=...
-        applicationId(project.findProperty('TF_APP_ID') ?: 'io.hilather.cinder')
+        applicationId(project.findProperty('TF_APP_ID') ?: 'io.hilather.tritspeed')
         minSdk 28
         targetSdk 36
         versionCode 10

@@ -32,11 +32,11 @@ final class EngineSetup {
     static final String PREF_EXPERT_BITS = "expert_bits";        // 4 (default) or 2
     static final String PREF_PROMPT_DEVICE = "prompt_device";    // "auto" | "gpu" | "npu"
     static final String PREF_EXPERT_MIGRATED = "perf_split_migrated_v1";
-    static final String PREF_CACHE_MB = "expert_cache_mb";       // 0 = auto, else 256..4608
+    static final String PREF_CACHE_MB = "expert_cache_mb";       // 0 = auto, else 256..5458
     static final String PREF_PIN_ENABLED = "expert_pin_enabled"; // default false
     static final String PREF_PIN_PCT = "expert_pin_pct";         // 0..80, default 50
     static final String PREF_PACE_MODE = "pace_mode";            // "auto" | "off" | "fixed"
-    static final String PREF_PACE_FIXED_TPS = "pace_fixed_tps";  // 4..15, default 8
+    static final String PREF_PACE_FIXED_TPS = "pace_fixed_tps";  // 4..30, default 8
 
     static final String DRAFTER_BUILTIN = "builtin";
     static final String DRAFTER_NONE = "none";
@@ -46,8 +46,10 @@ final class EngineSetup {
     static final String PROMPT_NPU = "npu";
 
     static final int MIN_CACHE_MB = 256;
-    static final int MAX_CACHE_MB = 4608;
+    static final int MAX_CACHE_MB = 5458;
     static final int MAX_CACHE_12GB_NPU_MB = 3584;
+    static final String TWINPLANE_PACK_NAME = "experts_ts.bin";
+    static final String TWINPLANE_FALLBACK_PATH = "/data/local/tmp/experts_ts.bin";
     static final int DEFAULT_PIN_PCT = 50;
     static final int MAX_PIN_PCT = 80;
 
@@ -218,7 +220,7 @@ final class EngineSetup {
     /**
      * Pure-Java safe slider upper bound for Section 5e:
      * MemAvailable - 1.5 GB margin - drafterMb - npuMb (900 MB when NPU prefill is on),
-     * capped at 3584 MB on 12 GB phones with NPU and never above engine's 4608 MB clamp.
+     * capped at 3584 MB on 12 GB phones with NPU and never above engine's 5458 MB clamp.
      */
     static int safeMaxCacheMb(long memAvailMb, long memTotalMb, int drafterMb, boolean npuOn) {
         long marginMb = 1536L + Math.max(0, drafterMb) + (npuOn ? 900L : 0L);
@@ -241,10 +243,26 @@ final class EngineSetup {
         else if (memTotalMb >= 13500L) cap = MAX_CACHE_MB;
         else if (npuOn) cap = MAX_CACHE_12GB_NPU_MB;
         else cap = q4Mode ? MAX_CACHE_MB : 2560;
-        long reserve = (is8gb ? (q4Mode ? 1600L : 2500L) : (q4Mode ? 1200L : 2500L)) + (npuOn ? 900L : 0L);
+        long reserve = (is8gb ? (q4Mode ? 1600L : 2500L) : (q4Mode ? 1500L : 2500L)) + (npuOn ? 900L : 0L);
         int floor = is8gb ? 384 : 512;
         if (memAvailMb <= reserve + floor) return floor;
         return (int) Math.min(cap, memAvailMb - reserve);
+    }
+
+    /** Pure-Java helper: locates a readable experts_ts.bin in modelDir first, then fallbackFile. */
+    static File resolveTwinplanePack(File modelDir, File fallbackFile) {
+        if (modelDir != null) {
+            File local = new File(modelDir, TWINPLANE_PACK_NAME);
+            if (local.isFile() && local.canRead() && local.length() > 0L) return local;
+        }
+        if (fallbackFile != null && fallbackFile.isFile() && fallbackFile.canRead() && fallbackFile.length() > 0L) {
+            return fallbackFile;
+        }
+        return null;
+    }
+
+    static File twinplanePackFile(Context c) {
+        return resolveTwinplanePack(modelDir(c), new File(TWINPLANE_FALLBACK_PATH));
     }
 
     // ---------- 5a: Pace cap ----------
@@ -356,16 +374,26 @@ final class EngineSetup {
 
     static void apply(Context c, boolean twoBitExperts, int maxTokens, String reasoningEffort,
                       Double dryMultiplierOverride, Integer dryAllowedOverride) {
-        boolean npu = effectiveNpuPrefill(c);
+        File tsPack = twoBitExperts ? null : twinplanePackFile(c);
+        boolean useTwinplane = (tsPack != null);
+        boolean npu = !useTwinplane && effectiveNpuPrefill(c);
         boolean draft = draftingOn(c);
         try {
             Os.setenv("TF_VK_MAX_CTX", String.valueOf(MAX_CTX), true);
             Os.setenv("TF_VK_CHAT_MAX_TOKENS", String.valueOf(maxTokens), true);
             Os.setenv("TF_VK_EXP_Q2", twoBitExperts ? "1" : "0", true);
             Os.setenv("TF_VK_HMX_PREFILL", npu ? "1" : "0", true);
-            Os.setenv("TF_VK_PREFILL_CHUNK", npu ? "1024" : "0", true);
-            Os.setenv("TF_VK_PREFILL_MOE_MB", (twoBitExperts || npu) ? "1" : "0", true);
-            Os.setenv("TF_VK_PREFILL_MB", (twoBitExperts || npu) ? "1" : "0", true);
+            if (useTwinplane) {
+                Os.setenv("TF_VK_TS_PACK", tsPack.getAbsolutePath(), true);
+                Os.setenv("TF_VK_PREFILL_CHUNK", "512", true);
+                Os.setenv("TF_VK_PREFILL_MOE_MB", "1", true);
+                Os.setenv("TF_VK_PREFILL_MB", "1", true);
+            } else {
+                Os.unsetenv("TF_VK_TS_PACK");
+                Os.setenv("TF_VK_PREFILL_CHUNK", npu ? "1024" : "0", true);
+                Os.setenv("TF_VK_PREFILL_MOE_MB", (twoBitExperts || npu) ? "1" : "0", true);
+                Os.setenv("TF_VK_PREFILL_MB", (twoBitExperts || npu) ? "1" : "0", true);
+            }
             Os.setenv("TF_VK_MTP", draft ? "1" : "0", true);
 
             if (twoBitExperts && packOn(c)) Os.setenv("TF_VK_Q2_PACK", "1", true);

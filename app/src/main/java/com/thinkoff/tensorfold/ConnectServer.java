@@ -16,7 +16,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Cinder Connect API (based on TensorFold Connect): OpenAI-compatible, on 127.0.0.1 only
+ * tritspeed Connect API (based on TensorFold Connect): OpenAI-compatible, on 127.0.0.1 only
  * (or Wi-Fi LAN while Server mode is on). Supports reasoning_effort (returning reasoning_content),
  * DRY parameters (dry_multiplier, dry_allowed_length), and AGPL §13 source_url in /v1/models.
  * Web tools and phone tools remain disabled for API callers.
@@ -26,7 +26,7 @@ final class ConnectServer {
     static final String MODEL_ID = "qwen4-35b-a3b-heretic";
     /** A caller may ask for replies up to the engine's limit; the prompt is fitted next to it (EngineSetup). */
     static final int DEFAULT_REPLY_TOKENS = 768, MAX_REPLY_TOKENS = EngineSetup.MAX_REPLY;
-    private static final String TAG = "CinderConnect";
+    private static final String TAG = "tritspeedConnect";
 
     private final Context app;
     private ServerSocket socket;
@@ -56,12 +56,12 @@ final class ConnectServer {
             while (!s.isClosed()) {
                 try {
                     Socket client = s.accept();
-                    new Thread(() -> serve(client), "cinder-connect-call").start();
+                    new Thread(() -> serve(client), "tritspeed-connect-call").start();
                 } catch (IOException e) {
                     if (!s.isClosed()) Log.w(TAG, "accept: " + e.getMessage());
                 }
             }
-        }, "cinder-connect");
+        }, "tritspeed-connect");
         acceptor.start();
         Log.i(TAG, "listening on " + (network ? "all local addresses" : "127.0.0.1") + ":" + PORT);
     }
@@ -123,7 +123,7 @@ final class ConnectServer {
             if (!req.method.equals("GET")) { out.write(ConnectHttp.error(405, "invalid_request_error", "Method not allowed.")); return; }
             out.write(ConnectHttp.response(200, "{\"object\":\"list\",\"source_url\":" + ConnectHttp.quote(AppInfo.SOURCE_URL)
                     + ",\"license\":\"AGPL-3.0-only\",\"data\":[{\"id\":\"" + MODEL_ID
-                    + "\",\"object\":\"model\",\"created\":" + created + ",\"owned_by\":\"cinder\",\"source_url\":"
+                    + "\",\"object\":\"model\",\"created\":" + created + ",\"owned_by\":\"tritspeed\",\"source_url\":"
                     + ConnectHttp.quote(AppInfo.SOURCE_URL) + "}]}"));
             return;
         }

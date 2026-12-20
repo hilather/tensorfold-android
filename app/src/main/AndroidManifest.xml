@@ -18,7 +18,7 @@
         <intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="smsto"/></intent>
     </queries>
     <application
-        android:label="Cinder"
+        android:label="tritspeed"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.NoActionBar"
@@ -35,14 +35,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Cinder Connect: other apps on this phone ask for access here, then bind the service to use the API. -->
+        <!-- tritspeed Connect: other apps on this phone ask for access here, then bind the service to use the API. -->
         <activity
             android:name=".ConnectAccessActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
-                <action android:name="io.hilather.cinder.connect.REQUEST_ACCESS"/>
+                <action android:name="io.hilather.tritspeed.connect.REQUEST_ACCESS"/>
                 <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
         </activity>
@@ -51,7 +51,7 @@
             android:exported="true"
             android:foregroundServiceType="specialUse">
             <intent-filter>
-                <action android:name="io.hilather.cinder.connect.BIND"/>
+                <action android:name="io.hilather.tritspeed.connect.BIND"/>
             </intent-filter>
             <!-- Server mode: the user turns it on to answer their own devices on the same Wi-Fi. -->
             <property

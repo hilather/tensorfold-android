@@ -6,10 +6,10 @@ package com.thinkoff.tensorfold;
 final class AppInfo {
     private AppInfo() {}
 
-    static final String APP_NAME = "Cinder";
-    static final String APP_ID = "io.hilather.cinder";
+    static final String APP_NAME = "tritspeed";
+    static final String APP_ID = "io.hilather.tritspeed";
     static final String SOURCE_URL = "https://github.com/hilather/tensorfold-android";
-    static final String USER_AGENT = "Cinder-Android/0.5";
+    static final String USER_AGENT = "tritspeed-Android/0.5";
 
     static final String ACTION_CONNECT_REQUEST = APP_ID + ".connect.REQUEST_ACCESS";
     static final String ACTION_CONNECT_BIND = APP_ID + ".connect.BIND";

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tritspeed themed-icon layer: one colour, the launcher tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.74" android:scaleY="0.74">
+        <path android:pathData="M54,28 L54,37.5 M54,54.5 L54,68 Q54,78 64,78 L70,78" android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round" android:fillColor="#00000000"/>
+        <path android:pathData="M29,46a7,7 0 1,0 14,0a7,7 0 1,0 -14,0z M65,46a7,7 0 1,0 14,0a7,7 0 1,0 -14,0z" android:fillColor="#FFFFFFFF"/>
+        <path android:pathData="M47.5,46a6.5,6.5 0 1,0 13,0a6.5,6.5 0 1,0 -13,0z" android:strokeColor="#FFFFFFFF" android:strokeWidth="3.2" android:fillColor="#00000000"/>
+    </group>
+</vector>
